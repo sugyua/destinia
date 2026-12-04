@@ -66,6 +66,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @interface DestiniaViewController : UIViewController
 @property (nonatomic,strong) UIImageView *gameView;
 @property (nonatomic,strong) UILabel *statusLabel;
+@property (nonatomic,strong) UILabel *fpsLabel;
 @property (nonatomic,strong) DestiniaDiagnosticHUD *debugHUD;
 @property (nonatomic,copy) void (^touchCallback)(CGPoint point, int type);
 @property (nonatomic,copy) void (^metricsCallback)(void);
@@ -94,6 +95,16 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.gameView.contentMode=UIViewContentModeScaleAspectFit;
     self.gameView.userInteractionEnabled=NO;
     [self.view addSubview:self.gameView];
+    self.fpsLabel=[[UILabel alloc] initWithFrame:CGRectZero];
+    self.fpsLabel.text=@"-- FPS";
+    self.fpsLabel.font=[UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
+    self.fpsLabel.textColor=[UIColor colorWithWhite:0.9 alpha:1];
+    self.fpsLabel.textAlignment=NSTextAlignmentCenter;
+    self.fpsLabel.adjustsFontSizeToFitWidth=YES;
+    self.fpsLabel.minimumScaleFactor=0.65;
+    self.fpsLabel.userInteractionEnabled=NO;
+    self.fpsLabel.hidden=YES;
+    [self.view addSubview:self.fpsLabel];
 
     self.statusLabel=[[UILabel alloc] initWithFrame:CGRectZero];
     self.statusLabel.font=[UIFont monospacedSystemFontOfSize:12
@@ -146,6 +157,15 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;
+    CGRect bounds=self.gameView.frame;
+    CGFloat scale=MIN(bounds.size.width/400.0,bounds.size.height/240.0);
+    CGRect picture=CGRectMake(CGRectGetMidX(bounds)-200*scale,CGRectGetMidY(bounds)-120*scale,400*scale,240*scale);
+    CGRect right=CGRectIntersection(safe,CGRectMake(CGRectGetMaxX(picture),bounds.origin.y,MAX(0,CGRectGetMaxX(bounds)-CGRectGetMaxX(picture)),bounds.size.height));
+    CGRect left=CGRectIntersection(safe,CGRectMake(bounds.origin.x,bounds.origin.y,MAX(0,CGRectGetMinX(picture)-bounds.origin.x),bounds.size.height));
+    CGRect strip=CGRectIsNull(right)?CGRectZero:right;
+    if (!CGRectIsNull(left) && left.size.width>strip.size.width) strip=left;
+    self.fpsLabel.hidden=(strip.size.width<32 || strip.size.height<24);
+    self.fpsLabel.frame=CGRectMake(strip.origin.x+2,strip.origin.y+6,MAX(0,strip.size.width-4),18);
     const CGFloat buttonX=CGRectGetMidX(safe)-122;
     const CGFloat buttonY=safe.origin.y+48;
     self.metricsButton.frame=CGRectMake(buttonX,buttonY,70,40);
@@ -435,6 +455,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
             (unsigned long long)slowFrames,(long)NSProcessInfo.processInfo.thermalState,
             DestiniaResidentMemoryMiB()];
         _diagnosticLog.add([entry UTF8String]);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_controller.fpsLabel.text=[NSString stringWithFormat:@"%.1f FPS",fps];
+        });
         [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
 #if DESTINIA_DIAGNOSTIC_HUD
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -546,7 +569,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         if (!owner) return;
         // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
         {
-            std::string text="Destinia iOS 0.5.5 diagnostico build 32 - cloud telemetry\n"
+            std::string text="Destinia iOS 0.5.6 diagnostico build 33 - cloud telemetry\n"
                 "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
                 "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
             if (owner->_checkpointSymbols) {
