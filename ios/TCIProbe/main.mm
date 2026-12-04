@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import "DestiniaDiagnosticHUD.h"
+#import "DestiniaCloudTelemetry.h"
 #import "DestiniaControllerBridge.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -74,6 +75,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,strong) UIButton *profileButton;
 @property (nonatomic,strong) UIButton *reportButton;
 @property (nonatomic,assign) BOOL profileExpanded;
+@property (nonatomic,copy) void (^cloudSettingsCallback)(void);
 @end
 
 @implementation DestiniaViewController
@@ -120,15 +122,24 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
         button.layer.cornerRadius=5;
+        button.hidden=YES;
         [self.view addSubview:button];
     }
 #if DESTINIA_DIAGNOSTIC_HUD
     self.debugHUD=[[DestiniaDiagnosticHUD alloc] initWithFrame:CGRectZero];
-    self.debugHUD.hidden=NO;
+    self.debugHUD.hidden=YES;
     [self.view addSubview:self.debugHUD];
 #endif
+    UILongPressGestureRecognizer *settings=[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(openCloudSettings:)];
+    settings.numberOfTouchesRequired=2;
+    settings.minimumPressDuration=1.5;
+    settings.cancelsTouchesInView=NO;
+    [self.view addGestureRecognizer:settings];
 }
 
+- (void)openCloudSettings:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state==UIGestureRecognizerStateBegan && self.cloudSettingsCallback) self.cloudSettingsCallback();
+}
 - (void)toggleMetrics { if (self.metricsCallback) self.metricsCallback(); }
 - (void)requestProfile { if (self.profileCallback) self.profileCallback(); }
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
@@ -219,6 +230,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     NSString *_checkpointSymbols; // Written and read only on main UIKit queue.
     destinia::StallWatchdog _stallWatchdog;
     destinia::DeepTelemetry _deepTelemetry;
+    DestiniaCloudTelemetry *_cloudTelemetry;
     std::atomic<uint64_t> _presentationDrops;
     std::atomic<uint32_t> _lastUiQueueDelayUs;
 }
@@ -276,6 +288,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
             stall.lastGuestFunctionEntryPc,
             static_cast<long>(NSProcessInfo.processInfo.thermalState)];
         owner->_diagnosticLog.add([entry UTF8String]);
+        [owner->_cloudTelemetry enqueue:@{@"kind":@"stall",@"frame":@(stall.frame),@"active_ms":@(stall.elapsedMs),@"phase":@(static_cast<unsigned>(stall.phase)),@"thermal":@(NSProcessInfo.processInfo.thermalState)}];
         NSLog(@"%@",entry);
     });
     dispatch_source_set_timer(
@@ -422,6 +435,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
             (unsigned long long)slowFrames,(long)NSProcessInfo.processInfo.thermalState,
             DestiniaResidentMemoryMiB()];
         _diagnosticLog.add([entry UTF8String]);
+        [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
 #if DESTINIA_DIAGNOSTIC_HUD
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_controller.debugHUD refreshFPS:fps
@@ -475,7 +489,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)options {
     _paused.store(false);
-    _showMetrics.store(true);
+    _showMetrics.store(false);
+    _cloudTelemetry=[[DestiniaCloudTelemetry alloc] init];
     _framePresentationPending.store(false);
     _presentationDrops.store(0);
     _lastUiQueueDelayUs.store(0);
@@ -504,6 +519,20 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     [self.window makeKeyAndVisible];
 
     __weak AppDelegate *weakSelf=self;
+    _controller.cloudSettingsCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner->_cloudTelemetry configureFrom:owner->_controller toggleLocal:^{
+            AppDelegate *live=weakSelf;
+            if (!live) return;
+            BOOL visible=live->_controller.metricsButton.hidden;
+            for (UIButton *button in @[live->_controller.metricsButton,live->_controller.profileButton,live->_controller.reportButton]) button.hidden=!visible;
+            live->_showMetrics.store(visible);
+            live->_controller.statusLabel.hidden=!visible;
+            live->_controller.debugHUD.hidden=!visible;
+            if (!visible) { live->_lastProfile=nil; live->_controller.profileExpanded=NO; }
+        }];
+    };
     _controller.profileCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
@@ -517,7 +546,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         if (!owner) return;
         // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
         {
-            std::string text="Destinia iOS 0.5.5 diagnostico build 31 - deep telemetry\n"
+            std::string text="Destinia iOS 0.5.5 diagnostico build 32 - cloud telemetry\n"
                 "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
                 "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
             if (owner->_checkpointSymbols) {
@@ -637,6 +666,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 
 - (void)applicationWillResignActive:(UIApplication *)application {
     _paused.store(true);
+    [_cloudTelemetry flush];
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     _paused.store(false);
