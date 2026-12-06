@@ -253,9 +253,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     destinia::DeepTelemetry _deepTelemetry;
     DestiniaCloudTelemetry *_cloudTelemetry;
     std::atomic<uint64_t> _presentationDrops;
-    std::atomic<uint64_t> _presentedFrames{0};
-    uint64_t _lastPresentedCount=0;
-    uint64_t _identicalFrames=0;
+    std::atomic<uint64_t> _presentedFrames;
+    uint64_t _lastPresentedCount;
+    uint64_t _identicalFrames;
     std::vector<uint8_t> _lastSubmittedPixels;
     std::atomic<uint32_t> _lastUiQueueDelayUs;
 }
@@ -530,6 +530,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     _cloudTelemetry=[[DestiniaCloudTelemetry alloc] init];
     _framePresentationPending.store(false);
     _presentationDrops.store(0);
+    _presentedFrames.store(0,std::memory_order_relaxed);
+    _lastPresentedCount=0;
+    _identicalFrames=0;
     _lastUiQueueDelayUs.store(0);
     _reusablePixels.resize(kFrameBytes);
     _ready=false;
