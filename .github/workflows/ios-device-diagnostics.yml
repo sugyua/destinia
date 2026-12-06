@@ -21,7 +21,10 @@ jobs:
       - name: Checkout Destinia
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch codex/ios-b33-qr-fps https://github.com/sugyua/destinia.git .
+          git init .
+          git remote add origin https://github.com/sugyua/destinia.git
+          git fetch --depth 1 origin 0868158685a4aaa70ff5a8df47f48a2987c9da1d
+          git checkout --detach FETCH_HEAD
           git rev-parse HEAD
 
       - name: Audit Android game version and Windows-mod parity
@@ -363,9 +366,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.6</string>
+            <string>0.5.7</string>
             <key>CFBundleVersion</key>
-            <string>33</string>
+            <string>34</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
@@ -418,6 +421,8 @@ jobs:
           cd "$ROOT"
           zip -qry /tmp/TCIProbe-unsigned.ipa Payload
 
+          unzip -tq /tmp/TCIProbe-unsigned.ipa
+          shasum -a 256 /tmp/TCIProbe-unsigned.ipa
           unzip -l /tmp/TCIProbe-unsigned.ipa
 
       - name: Upload TCIProbe IPA
