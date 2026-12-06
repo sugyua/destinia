@@ -33,7 +33,9 @@ static constexpr size_t kFrameBytes=kWidth*kHeight*2;
 
 static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     if (!pixels) return nil;
-    std::vector<uint8_t> rgba(kWidth*kHeight*4);
+    // Fill the provider-owned storage directly; avoid a second full RGBA copy.
+    NSMutableData *bytes=[NSMutableData dataWithLength:kWidth*kHeight*4];
+    uint8_t *rgba=static_cast<uint8_t *>(bytes.mutableBytes);
     for (size_t i=0;i<kWidth*kHeight;++i) {
         const uint16_t p=uint16_t(pixels[i*2]) |
             (uint16_t(pixels[i*2+1])<<8);
@@ -42,7 +44,6 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         rgba[4*i+2]=static_cast<uint8_t>((p&31)*255/31);
         rgba[4*i+3]=255;
     }
-    NSData *bytes=[NSData dataWithBytes:rgba.data() length:rgba.size()];
     CGDataProviderRef provider=CGDataProviderCreateWithCFData(
         (__bridge CFDataRef)bytes);
     if (!provider) return nil;
@@ -252,6 +253,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     destinia::DeepTelemetry _deepTelemetry;
     DestiniaCloudTelemetry *_cloudTelemetry;
     std::atomic<uint64_t> _presentationDrops;
+    std::atomic<uint64_t> _presentedFrames{0};
+    uint64_t _lastPresentedCount=0;
+    uint64_t _identicalFrames=0;
+    std::vector<uint8_t> _lastSubmittedPixels;
     std::atomic<uint32_t> _lastUiQueueDelayUs;
 }
 
@@ -264,6 +269,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 
 - (void)showPixels:(const std::vector<uint8_t> &)pixels
           frameNum:(uint32_t)frameNumber {
+    // Skip unchanged images only. The guest still runs every scheduled tick.
+    if (pixels == _lastSubmittedPixels) { ++_identicalFrames; return; }
     // Drop stale presentation submissions, never ARM32 gameplay ticks.
     if (_framePresentationPending.exchange(true)) {
         _presentationDrops.fetch_add(1,std::memory_order_relaxed);
@@ -275,6 +282,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         [self showStatus:@"Erro ao converter RGB565"];
         return;
     }
+    _lastSubmittedPixels=pixels;
     const auto queuedAt=std::chrono::steady_clock::now();
     dispatch_async(dispatch_get_main_queue(), ^{
         const auto startedAt=std::chrono::steady_clock::now();
@@ -284,6 +292,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
             static_cast<uint32_t>(std::max(0.0,std::min(delayUs,10000000.0))),
             std::memory_order_relaxed);
         self->_controller.gameView.image=image;
+        self->_presentedFrames.fetch_add(1,std::memory_order_relaxed);
         self->_controller.statusLabel.hidden=
             !self->_showMetrics.load() && !self->_lastProfile;
         self->_framePresentationPending.store(false);
@@ -444,21 +453,26 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         prepared-_measureStarted).count();
     if (sampleMs>=2000.0 && _measureFrames>0) {
         const double fps=1000.0*_measureFrames/sampleMs;
+        const uint64_t presented=_presentedFrames.load(std::memory_order_relaxed);
+        const double uiFPS=1000.0*(presented-_lastPresentedCount)/sampleMs;
+        _lastPresentedCount=presented;
+        const uint64_t identical=_identicalFrames;
+        _identicalFrames=0;
         const double avgArm=_totalArmMs/_measureFrames;
         const double avgPrep=_totalPreparationMs/_measureFrames;
         const double avgFrame=_totalFrameMs/std::max(1u,_measureFrames);
         const double peakFrame=_maxFrameMs;
         const uint64_t slowFrames=_slowFrameCount;
         NSString *entry=[NSString stringWithFormat:
-            @"SAMPLE uptime=%.1fs frame=%u fps=%.2f arm_avg_ms=%.2f arm_peak_ms=%.2f prep_ms=%.2f gap_avg_ms=%.2f gap_peak_ms=%.2f timer_late_peak_ms=%.2f guest_delay_ms=%u slow_total=%llu thermal=%ld ram_mib=%.1f",
-            NSProcessInfo.processInfo.systemUptime,_frameIndex,fps,avgArm,_peakArmMs,avgPrep,avgFrame,peakFrame,_peakTimerLateMs,nextMs,
+            @"SAMPLE uptime=%.1fs frame=%u fps=%.2f ui_fps=%.2f identical=%llu arm_avg_ms=%.2f arm_peak_ms=%.2f prep_ms=%.2f gap_avg_ms=%.2f gap_peak_ms=%.2f timer_late_peak_ms=%.2f guest_delay_ms=%u slow_total=%llu thermal=%ld ram_mib=%.1f",
+            NSProcessInfo.processInfo.systemUptime,_frameIndex,fps,uiFPS,(unsigned long long)identical,avgArm,_peakArmMs,avgPrep,avgFrame,peakFrame,_peakTimerLateMs,nextMs,
             (unsigned long long)slowFrames,(long)NSProcessInfo.processInfo.thermalState,
             DestiniaResidentMemoryMiB()];
         _diagnosticLog.add([entry UTF8String]);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_controller.fpsLabel.text=[NSString stringWithFormat:@"%.1f FPS",fps];
         });
-        [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
+        [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
 #if DESTINIA_DIAGNOSTIC_HUD
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_controller.debugHUD refreshFPS:fps
@@ -472,8 +486,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
               fps,avgArm,_peakArmMs,avgPrep,_peakTimerLateMs,_measureFrames);
         if (_showMetrics.load() && !_lastProfile) {
             NSString *summary=[NSString stringWithFormat:
-                @"FPS %.1f | ARM32 %.1fms | RGB %.1fms",
-                fps,avgArm,avgPrep];
+                @"FPS %.1f | UI %.1f | ARM32 %.1fms | RGB %.1fms",
+                fps,uiFPS,avgArm,avgPrep];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_controller.statusLabel.hidden=NO;
                 self->_controller.statusLabel.text=summary;
