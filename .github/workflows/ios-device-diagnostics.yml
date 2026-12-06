@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           git init .
           git remote add origin https://github.com/sugyua/destinia.git
-          git fetch --depth 1 origin 0868158685a4aaa70ff5a8df47f48a2987c9da1d
+          git fetch --depth 1 origin a679129c713b7fbd793c9d7a38b64ba6f4e1b004
           git checkout --detach FETCH_HEAD
           git rev-parse HEAD
 
