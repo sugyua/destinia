@@ -1,16 +1,15 @@
-# FASES 2-5 INTEGRADAS — BUILD 37 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
+# FASE 6 INTEGRADA (HOOK DESLIGADO) — BUILD 38 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
 # Colar pelo navegador do Marcio em: sugyua/destinia, ramo ios/oficial,
 # arquivo .github/workflows/ios-device-diagnostics.yml (substituir o conteudo).
-# Base: workflow do build 36 que rodou verde (run 47769985333), com estas mudancas:
-# - versao 0.5.7.36 -> 0.5.7.37, CFBundleVersion 36 -> 37
-# - IPA: compilar DestiniaSound.mm (Fase 2), DestiniaSafeSave.cpp (Fase 3),
-#   DestiniaScreens.mm (Fase 5); copiar game/res/raw (sons, Fase 2)
-# - CI: rodar os testes novos destinia_sound_test, destinia_safe_save_test,
-#   destinia_screens_test, destinia_screenfx_test e destinia_single_mode_test
-# - IPA: flag -DDESTINIA_NATIVE_SINGLE_MODE=1 (Fase 7, f7-workflow-diff.md)
-#   — o workflow preparado durante a noite NÃO tinha essa flag; acrescentada
-#   em 07/12/2026 ~05:40 antes de colar (sem ela o hook do Single Mode nem
-#   instala e o erro 15 volta).
+# Base: workflow do build 37 que rodou verde (run 47793048807), com estas mudancas:
+# - versao 0.5.7.37 -> 0.5.7.38, CFBundleVersion 37 -> 38
+# - IPA e probe_host_test: compilar destinia_combat.cpp e
+#   destinia_combat_hook.cpp (Fase 6, f6-workflow-diff.md)
+# - CI: rodar o teste novo destinia_combat_test (71 vetores embutidos)
+# - NAO definir -DDESTINIA_NATIVE_COMBAT=1: o hook do combate fica
+#   DESLIGADO neste build (só liga depois do teste no iPhone provar
+#   igualdade de dano/critico com o original).
+# - IPA: flag -DDESTINIA_NATIVE_SINGLE_MODE=1 mantida (Fase 7).
 # - Teste do loader ARM32 (probe_host_test): compila com -DDESTINIA_NATIVE_SOUND=0
 #   e -DDESTINIA_NATIVE_SAFE_SAVE=0 porque DestiniaSound.mm usa AVAudioSession
 #   e UIKit (só iOS, não compila no macOS) e o teste valida o loader, não os
@@ -222,7 +221,7 @@ jobs:
             -o /tmp/uc_tci_smoke
 
           /tmp/uc_tci_smoke
-
+          
       - name: Link Unicorn TCI into iOS ARM64 executable
         run: |
           set -eux
@@ -309,6 +308,8 @@ jobs:
             ios/TCIProbe/probe_host_test.cpp \
             ios/TCIProbe/elf_probe.cpp \
             ios/TCIProbe/arm_import_runtime.cpp \
+            ios/TCIProbe/destinia_combat.cpp \
+            ios/TCIProbe/destinia_combat_hook.cpp \
             /tmp/unicorn-tci-macos-build/libunicorn-static.a \
             /tmp/unicorn-tci-macos-build/libarm-softmmu.a \
             /tmp/unicorn-tci-macos-build/libunicorn-common.a \
@@ -339,6 +340,8 @@ jobs:
           /tmp/destinia-screenfx-test
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_single_mode_test.cpp -o /tmp/destinia-single-mode-test
           /tmp/destinia-single-mode-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_combat_test.cpp ios/TCIProbe/destinia_combat.cpp -o /tmp/destinia-combat-test
+          /tmp/destinia-combat-test
       - name: Build TCIProbe IPA
         run: |
           set -eux
@@ -373,6 +376,8 @@ jobs:
             ios/TCIProbe/main.mm \
             ios/TCIProbe/elf_probe.cpp \
             ios/TCIProbe/arm_import_runtime.cpp \
+            ios/TCIProbe/destinia_combat.cpp \
+            ios/TCIProbe/destinia_combat_hook.cpp \
             ios/TCIProbe/DestiniaSound.mm \
             ios/TCIProbe/DestiniaSafeSave.cpp \
             ios/TCIProbe/DestiniaScreens.mm \
@@ -404,9 +409,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.37</string>
+            <string>0.5.7.38</string>
             <key>CFBundleVersion</key>
-            <string>37</string>
+            <string>38</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
