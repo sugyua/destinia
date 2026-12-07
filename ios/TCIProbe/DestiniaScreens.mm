@@ -16,7 +16,6 @@
 #pragma mark - Base
 
 @interface DestiniaScreenBase ()
-@property (nonatomic,copy,nullable) void (^closeHandler)(void);
 @property (nonatomic,strong) UIScrollView *scrollView;
 @property (nonatomic,strong) UIStackView *stackView;
 - (void)setupScreenWithTitle:(NSString *)title;
@@ -324,8 +323,12 @@
     [self addLabelWithText:@"SOM" font:[UIFont boldSystemFontOfSize:14]];
     [self addLabelWithText:@"O som nativo (Fase 2) ainda nao esta integrado neste ramo. Os controles abaixo estao desligados e mostram os valores padrao (5 = maximo). Quando a Fase 2 chegar, o som comeca nesses valores."
                       font:[UIFont systemFontOfSize:13]];
-    _musicSlider = [self addVolumeRowWithTitle:@"Musica" value:[self storedVolumeForKey:DESTINIA_SETTINGS_MUSIC_VOLUME_KEY] valueLabel:&_musicValueLabel];
-    _effectsSlider = [self addVolumeRowWithTitle:@"Efeitos" value:[self storedVolumeForKey:DESTINIA_SETTINGS_EFFECTS_VOLUME_KEY] valueLabel:&_effectsValueLabel];
+    UILabel *musicValueLabel = nil;
+    _musicSlider = [self addVolumeRowWithTitle:@"Musica" value:[self storedVolumeForKey:DESTINIA_SETTINGS_MUSIC_VOLUME_KEY] valueLabel:&musicValueLabel];
+    _musicValueLabel = musicValueLabel;
+    UILabel *effectsValueLabel = nil;
+    _effectsSlider = [self addVolumeRowWithTitle:@"Efeitos" value:[self storedVolumeForKey:DESTINIA_SETTINGS_EFFECTS_VOLUME_KEY] valueLabel:&effectsValueLabel];
+    _effectsValueLabel = effectsValueLabel;
     // Desligados ate a integracao da Fase 2 (nao ha gerenciador de som aqui).
     _musicSlider.enabled = NO;
     _musicSlider.alpha = 0.5;
