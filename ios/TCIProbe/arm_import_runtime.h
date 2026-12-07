@@ -92,6 +92,9 @@ private:
     uc_hook fastDrawScreenHook_ = 0;
     uc_hook fastDrawAlpScreenHook_ = 0;
     uint32_t drawScreenGrpCtxPtr_ = 0;
+    // Buffer reutilizavel do flash do golpe critico (build 35, Fase 0):
+    // guarda os indices de origem lidos do convidado, sem alocar por chamada.
+    std::vector<uint8_t> drawScreenScratch_;
     std::array<uint32_t,3> alphaWords_{};
     std::map<uint32_t,uint64_t> profileBlocks_;
     bool profileNextFrame_ = false;
