@@ -27,6 +27,8 @@ extern "C" int destinia_game_touch(
 extern "C" void destinia_game_close(void);
 extern "C" void destinia_game_profile_next(void);
 extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity);
+extern "C" int destinia_game_safe_save_status(char *out,size_t capacity);
+extern "C" int destinia_game_safe_save_event(char *out,size_t capacity);
 
 static constexpr size_t kWidth=400;
 static constexpr size_t kHeight=240;
@@ -534,6 +536,17 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
                 self->_controller.statusLabel.text=summary;
             });
         }
+        // Save seguro (Fase 3): se o save foi restaurado do backup
+        // (ou houve aviso/erro), mostra na tela e registra no log.
+        // A consulta e barata (um bool) e roda no resumo de 1 s.
+        // O registro duradouro fica no log e no relatorio (SAVE_STATUS).
+        {
+            char eventText[512]={};
+            if (destinia_game_safe_save_event(eventText,sizeof(eventText))) {
+                _diagnosticLog.add(std::string("SAVE_EVENT ")+eventText);
+                [self showStatus:[NSString stringWithUTF8String:eventText]];
+            }
+        }
         _measureStarted=prepared;
         _measureFrames=0;
         _totalArmMs=0;
@@ -651,6 +664,17 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
                 (unsigned long long)owner->_presentationDrops.load(std::memory_order_relaxed),
                 owner->_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0];
             text += [environment UTF8String];
+            // Save seguro (Fase 3): quantos backups, escritas e
+            // restauracoes nesta execucao.
+            {
+                char saveStatus[512]={};
+                if (destinia_game_safe_save_status(saveStatus,
+                                                   sizeof(saveStatus))) {
+                    text += "SAVE_STATUS ";
+                    text += saveStatus;
+                    text += "\n";
+                }
+            }
             text+=owner->_diagnosticLog.text();
             text+="\n";
             text+=owner->_deepTelemetry.reportText();

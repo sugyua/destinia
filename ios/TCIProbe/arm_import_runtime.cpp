@@ -889,6 +889,35 @@ bool ArmImportRuntime::resolvePath(
     return true;
 }
 
+#if DESTINIA_NATIVE_SAFE_SAVE
+// O gerenciador usa a mesma pasta que resolvePath: Documents/Destinia.
+// Configura na primeira vez que um save e acessado, nao na inicializacao.
+void ArmImportRuntime::ensureSafeSaveConfigured() {
+    if (safeSaveConfigured_) return;
+    safeSaveConfigured_=true;
+    const char *home=std::getenv("HOME");
+    if (!home || !*home) return;
+    safeSave_.configure(
+        std::filesystem::path(home)/"Documents"/"Destinia");
+}
+
+std::string ArmImportRuntime::safeSaveStatus() const {
+    return safeSave_.statusText();
+}
+
+bool ArmImportRuntime::safeSaveTakePendingEvent(std::string &event) {
+    return safeSave_.takePendingEvent(event);
+}
+#else
+std::string ArmImportRuntime::safeSaveStatus() const {
+    return "Save seguro: desligado na compilacao.";
+}
+
+bool ArmImportRuntime::safeSaveTakePendingEvent(std::string &) {
+    return false;
+}
+#endif
+
 void ArmImportRuntime::fail(const std::string &reason) {
     if (lastError_.empty()) lastError_ = reason;
     uc_emu_stop(uc_);
@@ -1194,19 +1223,57 @@ void ArmImportRuntime::dispatch(uint32_t address) {
         if (!safeMode || !resolvePath(guest,path)) {
             result=0;
         } else {
-            FILE *file=std::fopen(path.c_str(),mode.c_str());
+            // Save seguro (Fase 3): escrita de save vai para um
+            // temporario (o vivo so muda no fclose); leitura valida
+            // o save antes e restaura o backup se estiver estragado.
+            // Arquivo que nao e save segue direto como antes.
+            std::string openPath=path;
+#if DESTINIA_NATIVE_SAFE_SAVE
+            const bool writing=
+                mode.find_first_of("wa+")!=std::string::npos;
+            ensureSafeSaveConfigured();
+            if (safeSave_.isManaged(
+                    std::filesystem::path(path).filename().string())) {
+                if (writing) {
+                    std::string hostPath;
+                    if (safeSave_.beginWrite(path,mode,hostPath)) {
+                        openPath=hostPath;
+                    }
+                } else {
+                    safeSave_.prepareRead(path);
+                }
+            }
+#endif
+            FILE *file=std::fopen(openPath.c_str(),mode.c_str());
             if (!file) result=0;
             else {
                 result=nextFile_;
                 nextFile_+=16;
                 files_[result]=file;
+#if DESTINIA_NATIVE_SAFE_SAVE
+                if (openPath!=path) safeSaveFiles_[file]=path;
+#endif
             }
         }
     } else if (name == "fclose") {
         auto it=files_.find(a);
         result=static_cast<uint32_t>(-1);
         if (it!=files_.end()) {
+#if DESTINIA_NATIVE_SAFE_SAVE
+            auto managed=safeSaveFiles_.find(it->second);
+            if (managed!=safeSaveFiles_.end()) {
+                // finishWrite fecha o FILE*, publica por rename
+                // atomico e atualiza o registro de integridade.
+                const bool ok=safeSave_.finishWrite(
+                    it->second,managed->second);
+                safeSaveFiles_.erase(managed);
+                result=ok ? 0 : static_cast<uint32_t>(-1);
+            } else {
+                result=static_cast<uint32_t>(std::fclose(it->second));
+            }
+#else
             result=static_cast<uint32_t>(std::fclose(it->second));
+#endif
             files_.erase(it);
         }
     } else if (name == "fread" || name == "fwrite") {
@@ -1247,9 +1314,19 @@ void ArmImportRuntime::dispatch(uint32_t address) {
         if (!readCString(a,guest)) {
             fail("remove: string ARM invalida"); return;
         }
-        result=resolvePath(guest,path) ?
-            static_cast<uint32_t>(std::remove(path.c_str())) :
-            static_cast<uint32_t>(-1);
+        if (!resolvePath(guest,path)) {
+            result=static_cast<uint32_t>(-1);
+        } else {
+#if DESTINIA_NATIVE_SAFE_SAVE
+            ensureSafeSaveConfigured();
+            if (safeSave_.isManaged(
+                    std::filesystem::path(path).filename().string())) {
+                // Guarda backup antes de apagar.
+                safeSave_.prepareRemove(path);
+            }
+#endif
+            result=static_cast<uint32_t>(std::remove(path.c_str()));
+        }
     } else if (name == "__android_log_print") {
         result=0; // logging nativo sera integrado depois
     } else if (name == "__stack_chk_fail") {
