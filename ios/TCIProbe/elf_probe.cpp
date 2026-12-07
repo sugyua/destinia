@@ -1,5 +1,6 @@
 #include "../../common/elf_image.h"
 #include "arm_import_runtime.h"
+#include "destinia_combat_hook.h"
 #include <unicorn/unicorn.h>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,7 @@ namespace {
 struct ActiveGame {
     uc_engine *uc=nullptr;
     std::unique_ptr<destinia::ArmImportRuntime> runtime;
+    std::unique_ptr<destinia::NativeCombat> nativeCombat;
     uint32_t frameAddress=0;
     uint32_t touchAddress=0;
     uint32_t nextFrame=0;
@@ -185,6 +187,7 @@ static int destinia_probe_impl(
         uint32_t frameAddress=0;
         uint32_t touchAddress=0;
         std::unique_ptr<destinia::ArmImportRuntime> runtime;
+        std::unique_ptr<destinia::NativeCombat> nativeCombat;
         {
             runtime=std::make_unique<destinia::ArmImportRuntime>(
                 uc, stubAddresses);
@@ -351,6 +354,25 @@ static int destinia_probe_impl(
                     static_cast<uint32_t>(base),runtimeError)) {
                 throw std::runtime_error(
                     "Falha no native alpha RGB565: "+runtimeError);
+            }
+#if defined(DESTINIA_NATIVE_COMBAT)
+            // Fase 6: combate nativo (heroHitProc, monsterHitProc,
+            // monsterHitMonProc). DESLIGADO no build do iPhone ate o
+            // teste no iPhone provar igualdade de dano/critico com o
+            // original; o workflow do dispositivo ainda NAO define
+            // DESTINIA_NATIVE_COMBAT.
+            const bool nativeCombatEnabled=true;
+#else
+            const bool nativeCombatEnabled=
+                std::getenv("DESTINIA_FAST_COMBAT")!=nullptr;
+#endif
+            if (nativeCombatEnabled) {
+                nativeCombat=std::make_unique<destinia::NativeCombat>(uc);
+                if (!nativeCombat->install(
+                        static_cast<uint32_t>(base),runtimeError)) {
+                    throw std::runtime_error(
+                        "Falha no combate nativo: "+runtimeError);
+                }
             }
 
             uint32_t originalAddress=0;
@@ -669,6 +691,7 @@ static int destinia_probe_impl(
             auto game=std::make_unique<ActiveGame>();
             game->uc=uc;
             game->runtime=std::move(runtime);
+            game->nativeCombat=std::move(nativeCombat);
             game->frameAddress=frameAddress;
             game->touchAddress=touchAddress;
             game->nextFrame=framesRendered;
