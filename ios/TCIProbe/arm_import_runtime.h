@@ -39,6 +39,15 @@ public:
     bool enableNativeAlphaRow(uint32_t imageBase, std::string &error);
     bool enableNativeDrawScreen16(uint32_t imageBase, std::string &error);
     bool enableNativeDrawAlpScreen16(uint32_t imageBase, std::string &error);
+    // Fase 4: efeitos de tela inteira (Grp_brightScreen, Grp_darkScreen,
+    // Grp_grayScreen, Grp_blurScreen). Desligados por padrao; ligam com
+    // DESTINIA_FAST_BRIGHT / _DARK / _GRAY / _BLUR no teste, ou com
+    // -DDESTINIA_NATIVE_SCREENFX=1 (ainda nao definido no workflow do
+    // iPhone — so depois do teste de hash de quadros no CI).
+    bool enableNativeBrightScreen(uint32_t imageBase, std::string &error);
+    bool enableNativeDarkScreen(uint32_t imageBase, std::string &error);
+    bool enableNativeGrayScreen(uint32_t imageBase, std::string &error);
+    bool enableNativeBlurScreen(uint32_t imageBase, std::string &error);
     bool enableStallFunctionCheckpoints(const std::vector<uint32_t> &entries,
                                         std::string &error);
     bool selfTest(std::string &error);
@@ -65,6 +74,10 @@ public:
     uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
     uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
     uint64_t nativePxlMultiplyCalls() const { return nativePxlMultiplyCalls_; }
+    uint64_t nativeBrightScreenCalls() const { return nativeBrightScreenCalls_; }
+    uint64_t nativeDarkScreenCalls() const { return nativeDarkScreenCalls_; }
+    uint64_t nativeGrayScreenCalls() const { return nativeGrayScreenCalls_; }
+    uint64_t nativeBlurScreenCalls() const { return nativeBlurScreenCalls_; }
 private:
     static void onCode(uc_engine *, uint64_t, uint32_t, void *);
     static void onProfileBlock(uc_engine *, uint64_t, uint32_t, void *);
@@ -78,6 +91,24 @@ private:
     static void onFastAlphaRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDrawScreen16(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDrawAlpScreen16(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastBrightScreen(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastDarkScreen(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastGrayScreen(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastBlurScreen(uc_engine *, uint64_t, uint32_t, void *);
+    // Alvo de um efeito de tela: pixels em memoria do host (heap direto
+    // do convidado ou copia de trabalho) e como devolve-los.
+    struct ScreenFxTarget {
+        uint16_t *pixels = nullptr;
+        uint32_t address = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        size_t count = 0;
+        bool direct = false;
+    };
+    bool resolveScreenFxState(uint32_t imageBase, std::string &error);
+    bool screenFxAcquire(uint32_t handle, bool allowScreen,
+                         ScreenFxTarget &target);
+    void screenFxFlush(const ScreenFxTarget &target);
     static void onJniCode(uc_engine *, uint64_t, uint32_t, void *);
     void dispatchJni(uint32_t address);
     bool installJni(std::string &error);
@@ -111,6 +142,30 @@ private:
     uc_hook fastAlpha16Hook_ = 0;
     uc_hook fastDrawScreenHook_ = 0;
     uc_hook fastDrawAlpScreenHook_ = 0;
+    uc_hook fastBrightScreenHook_ = 0;
+    uc_hook fastDarkScreenHook_ = 0;
+    uc_hook fastGrayScreenHook_ = 0;
+    uc_hook fastBlurScreenHook_ = 0;
+    // Fase 4: estado compartilhado dos efeitos de tela, resolvido uma
+    // vez em resolveScreenFxState a partir da GOT (.got em +0x440c8):
+    // +0x164 = endereco da struct Grp global, +0x258 = tabela de
+    // framebuffers MC (5 handles), +0x20c/+0x264 = globais de rascunho
+    // de pixel, +0x214/+0x2c8 = mascaras do cinza. Todos sao enderecos
+    // ARM32 lidos do convidado, nunca ponteiros nativos.
+    uint32_t screenFxGrpCtxPtr_ = 0;
+    uint32_t screenFxFbTablePtr_ = 0;
+    uint32_t screenFxBrightScratch1Ptr_ = 0;
+    uint32_t screenFxScratchPtr_ = 0;
+    uint32_t screenFxGrayMaskAPtr_ = 0;
+    uint32_t screenFxGrayMaskBPtr_ = 0;
+    bool screenFxResolved_ = false;
+    // Copia de trabalho do framebuffer do efeito (quando nao esta no
+    // heap direto); reutilizada entre chamadas, como drawScreenScratch_.
+    std::vector<uint8_t> screenFxScratch_;
+    uint64_t nativeBrightScreenCalls_ = 0;
+    uint64_t nativeDarkScreenCalls_ = 0;
+    uint64_t nativeGrayScreenCalls_ = 0;
+    uint64_t nativeBlurScreenCalls_ = 0;
     uint32_t drawScreenGrpCtxPtr_ = 0;
     // Buffer reutilizavel do flash do golpe critico (build 35, Fase 0):
     // guarda os indices de origem lidos do convidado, sem alocar por chamada.

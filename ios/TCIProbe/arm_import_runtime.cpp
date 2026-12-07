@@ -1,5 +1,6 @@
 #include "arm_import_runtime.h"
 #include "DestiniaSound.h"
+#include "destinia_screenfx.h"
 #include "stall_watchdog.h"
 #include "portuguese_text.h"
 #include <algorithm>
@@ -90,6 +91,10 @@ ArmImportRuntime::~ArmImportRuntime() {
     if (fastAlpha16Hook_) uc_hook_del(uc_,fastAlpha16Hook_);
     if (fastDrawScreenHook_) uc_hook_del(uc_,fastDrawScreenHook_);
     if (fastDrawAlpScreenHook_) uc_hook_del(uc_,fastDrawAlpScreenHook_);
+    if (fastBrightScreenHook_) uc_hook_del(uc_,fastBrightScreenHook_);
+    if (fastDarkScreenHook_) uc_hook_del(uc_,fastDarkScreenHook_);
+    if (fastGrayScreenHook_) uc_hook_del(uc_,fastGrayScreenHook_);
+    if (fastBlurScreenHook_) uc_hook_del(uc_,fastBlurScreenHook_);
     // Unicorn must release the borrowed host memory before vector storage dies.
     if (hasDirectHeap_)
         uc_mem_unmap(uc_,kHeapBase,kHeapSize);
@@ -2333,6 +2338,371 @@ void ArmImportRuntime::onFastDrawAlpScreen16(
         dst = static_cast<uint32_t>(static_cast<int32_t>(dst) + static_cast<int32_t>(width) * stepDstBytes + strideDstBytes);
     }
     ++rt->nativeDrawAlpScreen16Calls_;
+}
+
+// Fase 4 — efeitos de tela inteira nativos.
+//
+// O modelo de framebuffer do original, confirmado por desmontagem:
+// MC_GRP_GET_FRAME_BUFFER_POINTER(handle) le a tabela de 5 handles em
+// GOT+0x258; cada entrada aponta para {largura u32, altura u32, pixels
+// u32}. Grp_create guarda em Grp+0 o handle da tela (0) e em Grp+4 o
+// handle off-screen; Grp+0x48 e o bpp (16) e Grp+0x54 e a cor de
+// preenchimento do brilho (branco). bright/dark/gray nao mexem no
+// framebuffer da tela (handle == Grp[0] retorna); blur nao tem a
+// guarda e desfoca a tela tambem.
+//
+// Os hooks seguem o padrao dos outros aceleradores: conferem a
+// assinatura Thumb da entrada, remendam a entrada com `bx lr` e
+// instalam um UC_HOOK_CODE. A funcao antiga continua na .so (a reserva)
+// e volta so de desligar a chave: DESTINIA_FAST_BRIGHT / _DARK /
+// _GRAY / _BLUR no teste, ou -DDESTINIA_NATIVE_SCREENFX=1 no build.
+// Sem a chave, nada muda no jogo.
+bool ArmImportRuntime::resolveScreenFxState(
+    uint32_t imageBase, std::string &error) {
+    if (screenFxResolved_) return true;
+    // A base .got (+0x440c8) foi verificada nas quatro funcoes: cada
+    // literal de GOT resolve para ela (bright 0x39bbe, dark 0x39af6,
+    // gray 0x399f6, blur 0x39ca6).
+    const uint32_t got = imageBase + 0x440c8u;
+    auto readSlot = [&](uint32_t offset, uint32_t &out,
+                        const char *what) {
+        if (!readBytes(got + offset, &out, sizeof(out)) || !out) {
+            error = std::string("ScreenFx: ponteiro invalido (") + what +
+                    ")";
+            return false;
+        }
+        return true;
+    };
+    if (!readSlot(0x164u, screenFxGrpCtxPtr_, "Grp")) return false;
+    if (!readSlot(0x258u, screenFxFbTablePtr_,
+                  "tabela de framebuffers")) return false;
+    if (!readSlot(0x20cu, screenFxBrightScratch1Ptr_,
+                  "BRIGHT16 temporario 1")) return false;
+    if (!readSlot(0x264u, screenFxScratchPtr_, "temporario de pixel"))
+        return false;
+    if (!readSlot(0x214u, screenFxGrayMaskAPtr_, "mascara de cinza A"))
+        return false;
+    if (!readSlot(0x2c8u, screenFxGrayMaskBPtr_, "mascara de cinza B"))
+        return false;
+    screenFxResolved_ = true;
+    return true;
+}
+
+// Resolve o framebuffer do handle MC e devolve os pixels. Devolve false
+// quando o original tambem nao faria nada (handle da tela, bpp diferente
+// de 16, handle invalido ou entrada vazia). False nao e erro: e "nao faz
+// nada", igual ao retorno antecipado do ARM32. O teste de hash de
+// quadros no CI detecta se o hook pular um efeito que deveria rodar.
+bool ArmImportRuntime::screenFxAcquire(
+    uint32_t handle, bool allowScreen, ScreenFxTarget &target) {
+    target = ScreenFxTarget{};
+    if (handle > 4) return false;
+    uint32_t screenHandle = 0, bpp = 0;
+    if (!readBytes(screenFxGrpCtxPtr_, &screenHandle,
+                   sizeof(screenHandle)) ||
+        !readBytes(screenFxGrpCtxPtr_ + 0x48u, &bpp, sizeof(bpp)))
+        return false;
+    if ((!allowScreen && handle == screenHandle) || bpp != 0x10u)
+        return false;
+    uint32_t entry = 0;
+    if (!readBytes(screenFxFbTablePtr_ + handle * 4u, &entry,
+                   sizeof(entry)) ||
+        !entry)
+        return false;
+    uint32_t width = 0, height = 0, address = 0;
+    if (!readBytes(entry, &width, sizeof(width)) ||
+        !readBytes(entry + 4u, &height, sizeof(height)) ||
+        !readBytes(entry + 8u, &address, sizeof(address)))
+        return false;
+    if (!width || !height || width > 2048 || height > 2048 || !address)
+        return false;
+    const size_t count = static_cast<size_t>(width) * height;
+    const size_t bytes = count * 2;
+    if (bytes > 8u * 1024u * 1024u) return false;
+    target.address = address;
+    target.width = width;
+    target.height = height;
+    target.count = count;
+    if (hasDirectHeap_ && address >= kHeapBase &&
+        static_cast<uint64_t>(address) + bytes <=
+            static_cast<uint64_t>(kHeapBase) + kHeapSize) {
+        target.pixels = reinterpret_cast<uint16_t *>(
+            directHeap_.data() + (address - kHeapBase));
+        target.direct = true;
+        return true;
+    }
+    if (screenFxScratch_.size() < bytes) screenFxScratch_.resize(bytes);
+    if (!readBytes(address, screenFxScratch_.data(), bytes)) return false;
+    target.pixels = reinterpret_cast<uint16_t *>(screenFxScratch_.data());
+    return true;
+}
+
+void ArmImportRuntime::screenFxFlush(const ScreenFxTarget &target) {
+    if (!target.direct && target.pixels && target.count)
+        writeBytes(target.address, target.pixels, target.count * 2);
+}
+
+bool ArmImportRuntime::enableNativeBrightScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa4f8u;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa5b4u, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x4657u || literal != 0x00039bbeu) {
+        error = "Grp_brightScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_brightScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastBrightScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastBrightScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_brightScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastBrightScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0, levelRaw = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle) ||
+        !rt->readReg(UC_ARM_REG_R1, levelRaw)) {
+        rt->fail("Grp_brightScreen: registradores invalidos");
+        return;
+    }
+    int32_t level = static_cast<int32_t>(levelRaw);
+    if (level <= 0) return;
+    if (level > 256) level = 256;
+    const int factor = screenFxFactor(level);
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, false, target)) return;
+    if (factor == 15) {
+        // Fator maximo: o original preenche com Grp+0x54 (branco).
+        uint32_t fillColor = 0;
+        if (!rt->readBytes(rt->screenFxGrpCtxPtr_ + 0x54u, &fillColor,
+                            sizeof(fillColor))) {
+            rt->fail("Grp_brightScreen: leitura da cor falhou");
+            return;
+        }
+        const uint16_t fill = static_cast<uint16_t>(fillColor);
+        for (size_t i = 0; i < target.count; ++i) target.pixels[i] = fill;
+    } else {
+        uint32_t scratchMasked = 0, scratchResult = 0;
+        for (size_t i = 0; i < target.count; ++i) {
+            const Bright16Result done =
+                bright16Pixel(target.pixels[i], factor);
+            target.pixels[i] = done.pixel;
+            scratchMasked = done.scratchMasked;
+            scratchResult = done.scratchResult;
+        }
+        rt->screenFxFlush(target);
+        // O original guarda os temporarios a cada pixel; nada le no
+        // meio do loop, entao gravar so os do ultimo pixel basta.
+        if (target.count &&
+            (!rt->writeBytes(rt->screenFxBrightScratch1Ptr_, &scratchMasked,
+                              sizeof(scratchMasked)) ||
+             !rt->writeBytes(rt->screenFxScratchPtr_, &scratchResult,
+                             sizeof(scratchResult)))) {
+            rt->fail("Grp_brightScreen: escrita do temporario falhou");
+            return;
+        }
+        ++rt->nativeBrightScreenCalls_;
+        return;
+    }
+    rt->screenFxFlush(target);
+    ++rt->nativeBrightScreenCalls_;
+}
+
+bool ArmImportRuntime::enableNativeDarkScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa5bcu;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa6acu, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x00039af6u) {
+        error = "Grp_darkScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_darkScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastDarkScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastDarkScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_darkScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastDarkScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0, levelRaw = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle) ||
+        !rt->readReg(UC_ARM_REG_R1, levelRaw)) {
+        rt->fail("Grp_darkScreen: registradores invalidos");
+        return;
+    }
+    int32_t level = static_cast<int32_t>(levelRaw);
+    if (level <= 0) return;
+    if (level > 256) level = 256;
+    const int factor = screenFxFactor(level);
+    if (factor == 0) return;
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, false, target)) return;
+    if (factor == 15) {
+        // Fator maximo: o original preenche de preto.
+        for (size_t i = 0; i < target.count; ++i) target.pixels[i] = 0;
+    } else {
+        uint32_t scratch = 0;
+        for (size_t i = 0; i < target.count; ++i) {
+            const Dark16Result done =
+                dark16Pixel(target.pixels[i], factor);
+            target.pixels[i] = done.pixel;
+            scratch = done.scratch;
+        }
+        rt->screenFxFlush(target);
+        if (target.count &&
+            !rt->writeBytes(rt->screenFxScratchPtr_, &scratch,
+                            sizeof(scratch))) {
+            rt->fail("Grp_darkScreen: escrita do temporario falhou");
+            return;
+        }
+        ++rt->nativeDarkScreenCalls_;
+        return;
+    }
+    rt->screenFxFlush(target);
+    ++rt->nativeDarkScreenCalls_;
+}
+
+bool ArmImportRuntime::enableNativeGrayScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa6bcu;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa774u, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x000399f6u) {
+        error = "Grp_grayScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_grayScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastGrayScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastGrayScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_grayScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastGrayScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle)) {
+        rt->fail("Grp_grayScreen: registradores invalidos");
+        return;
+    }
+    // As mascaras vem dos globais do jogo, como no original; nao sao
+    // fixas no codigo nativo.
+    uint32_t maskBlue = 0, maskGreen = 0;
+    if (!rt->readBytes(rt->screenFxGrayMaskAPtr_, &maskBlue,
+                       sizeof(maskBlue)) ||
+        !rt->readBytes(rt->screenFxGrayMaskBPtr_, &maskGreen,
+                       sizeof(maskGreen))) {
+        rt->fail("Grp_grayScreen: leitura das mascaras falhou");
+        return;
+    }
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, false, target)) return;
+    uint32_t scratch = 0;
+    for (size_t i = 0; i < target.count; ++i) {
+        const Gray16Result done =
+            gray16Pixel(target.pixels[i], maskBlue, maskGreen);
+        target.pixels[i] = done.pixel;
+        scratch = done.gray;
+    }
+    rt->screenFxFlush(target);
+    if (target.count &&
+        !rt->writeBytes(rt->screenFxScratchPtr_, &scratch,
+                        sizeof(scratch))) {
+        rt->fail("Grp_grayScreen: escrita do temporario falhou");
+        return;
+    }
+    ++rt->nativeGrayScreenCalls_;
+}
+
+bool ArmImportRuntime::enableNativeBlurScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa3e0u;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa4ecu, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x00039ca6u) {
+        error = "Grp_blurScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_blurScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastBlurScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastBlurScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_blurScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastBlurScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle)) {
+        rt->fail("Grp_blurScreen: registradores invalidos");
+        return;
+    }
+    // blurScreen nao tem a guarda do handle da tela: desfoca a tela
+    // tambem. Por isso allowScreen=true, diferente dos outros tres.
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, true, target)) return;
+    blurScreenPixels(target.pixels, target.width, target.height);
+    rt->screenFxFlush(target);
+    ++rt->nativeBlurScreenCalls_;
 }
 
 } // namespace destinia
