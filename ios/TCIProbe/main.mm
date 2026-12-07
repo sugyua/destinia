@@ -4,6 +4,7 @@
 #import "DestiniaCloudTelemetry.h"
 #import "DestiniaControllerBridge.h"
 #include "DestiniaSound.h"
+#import "DestiniaScreens.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
 #include "stall_watchdog.h"
@@ -87,9 +88,17 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^metricsCallback)(void);
 @property (nonatomic,copy) void (^profileCallback)(void);
 @property (nonatomic,copy) void (^reportCallback)(void);
+@property (nonatomic,copy) void (^settingsCallback)(void);
+// Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
+// virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
+@property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
 @property (nonatomic,strong) UIButton *metricsButton;
 @property (nonatomic,strong) UIButton *profileButton;
 @property (nonatomic,strong) UIButton *reportButton;
+// Fase 5: abre a tela de ajustes. Entra na mesma fileira de diagnostico
+// (so aparece quando o diagnostico local esta ligado) e tambem e alcancado
+// pela tela de telemetria — nenhum botao novo sempre visivel foi criado.
+@property (nonatomic,strong) UIButton *settingsButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -106,6 +115,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.view=[[UIView alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.view.backgroundColor=[UIColor blackColor];
     self.view.multipleTouchEnabled=YES;
+    self.activeTouches=[NSMutableDictionary dictionary];
 
     self.gameView=[[UIImageView alloc] initWithFrame:self.view.bounds];
     self.gameView.autoresizingMask=
@@ -146,7 +156,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.reportButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.reportButton setTitle:@"RELATORIO" forState:UIControlStateNormal];
     [self.reportButton addTarget:self action:@selector(requestReport) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton]) {
+    self.settingsButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.settingsButton setTitle:@"AJUSTES" forState:UIControlStateNormal];
+    [self.settingsButton addTarget:self action:@selector(requestSettings) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -192,6 +205,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     if (gesture.state==UIGestureRecognizerStateBegan && self.cloudSettingsCallback) self.cloudSettingsCallback();
 }
 - (void)openCloudSettingsButton { if (self.cloudButtonCallback) self.cloudButtonCallback(); }
+- (void)requestSettings { if (self.settingsCallback) self.settingsCallback(); }
 - (void)toggleMetrics { if (self.metricsCallback) self.metricsCallback(); }
 - (void)requestProfile { if (self.profileCallback) self.profileCallback(); }
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
@@ -207,11 +221,23 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     if (!CGRectIsNull(left) && left.size.width>strip.size.width) strip=left;
     self.fpsLabel.hidden=(strip.size.width<32 || strip.size.height<24);
     self.fpsLabel.frame=CGRectMake(strip.origin.x+2,strip.origin.y+6,MAX(0,strip.size.width-4),18);
-    const CGFloat buttonX=CGRectGetMidX(safe)-122;
     const CGFloat buttonY=safe.origin.y+48;
-    self.metricsButton.frame=CGRectMake(buttonX,buttonY,70,40);
-    self.profileButton.frame=CGRectMake(buttonX+76,buttonY,70,40);
-    self.reportButton.frame=CGRectMake(buttonX+152,buttonY,92,40);
+    // Fase 5: a fileira de diagnostico centraliza so os botoes visiveis
+    // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
+    // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
+    {
+        UIButton *rowButtons[4]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton};
+        const CGFloat rowWidths[4]={70,70,92,76};
+        const CGFloat rowGap=6;
+        CGFloat totalWidth=-rowGap;
+        for (int i=0;i<4;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
+        for (int i=0;i<4;++i) {
+            if (rowButtons[i].hidden) continue;
+            rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
+            x+=rowWidths[i]+rowGap;
+        }
+    }
     self.statusLabel.frame=CGRectMake(
         safe.origin.x+10,safe.origin.y+6,
         MAX(100,safe.size.width-20),self.profileExpanded?140:38);
@@ -226,22 +252,44 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 }
 
 - (void)forwardTouches:(NSSet<UITouch *> *)touches type:(int)type {
-    UITouch *touch=[touches anyObject];
-    if (!touch || !self.touchCallback) return;
-    const CGPoint p=[touch locationInView:self.view];
+    if (!self.touchCallback) return;
     const CGSize size=self.view.bounds.size;
     const CGFloat scale=MIN(size.width/kWidth,size.height/kHeight);
     if (scale<=0) return;
     const CGFloat left=(size.width-kWidth*scale)/2;
     const CGFloat top=(size.height-kHeight*scale)/2;
-    const CGFloat x=(p.x-left)/scale;
-    const CGFloat y=(p.y-top)/scale;
-    if (type==0 &&
-        (x<0 || y<0 || x>=kWidth || y>=kHeight)) return;
-    const CGPoint converted=CGPointMake(
-        MAX(0,MIN(kWidth-1,x)),
-        MAX(0,MIN(kHeight-1,y)));
-    self.touchCallback(converted,type);
+    // Fase 5: encaminha TODOS os dedos do conjunto, nao so um. Antes, so
+    // [touches anyObject] chegava ao jogo — segurar um botao virtual e
+    // tocar outro ao mesmo tempo perdia um dos dois. O controle fisico ja
+    // manda varios toques ao mesmo tempo pelo mesmo caminho (o jogo aceita);
+    // aqui o toque virtual ganha o mesmo tratamento. O envio continua sendo
+    // o mesmo bloco touchCallback do controle fisico, sem atraso novo.
+    for (UITouch *touch in touches) {
+        NSValue *key=[NSValue valueWithNonretainedObject:touch];
+        const CGPoint p=[touch locationInView:self.view];
+        const CGFloat x=(p.x-left)/scale;
+        const CGFloat y=(p.y-top)/scale;
+        const CGPoint converted=CGPointMake(
+            MAX(0,MIN(kWidth-1,x)),
+            MAX(0,MIN(kHeight-1,y)));
+        if (type==0) {
+            // Toque novo fora da area do jogo nao entra (como antes).
+            if (x<0 || y<0 || x>=kWidth || y>=kHeight) continue;
+            self.activeTouches[key]=[NSValue valueWithCGPoint:converted];
+            self.touchCallback(converted,0);
+        } else if (type==2) {
+            if (!self.activeTouches[key]) continue;
+            self.activeTouches[key]=[NSValue valueWithCGPoint:converted];
+            self.touchCallback(converted,2);
+        } else {
+            // Soltar: usa o ultimo ponto conhecido, igual ao controle
+            // fisico (que solta o toque na coordenada guardada do botao).
+            NSValue *last=self.activeTouches[key];
+            if (!last) continue;
+            [self.activeTouches removeObjectForKey:key];
+            self.touchCallback([last CGPointValue],1);
+        }
+    }
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [self forwardTouches:touches type:0];
@@ -261,6 +309,18 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property (strong,nonatomic) UIWindow *window;
 @end
+
+// Fase 5: telas nativas desligadas (runtime ou compile-time) = comportamento
+// do build 35: botao NUVEM e gesto abrem o alerta "Telemetria privada".
+static BOOL DestiniaNativeScreensEnabled(void) {
+#if !DESTINIA_NATIVE_SCREENS
+    return NO;
+#else
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    if (![defaults objectForKey:DESTINIA_SCREENS_NATIVE_KEY]) return YES;
+    return [defaults boolForKey:DESTINIA_SCREENS_NATIVE_KEY];
+#endif
+}
 
 @implementation AppDelegate {
     dispatch_queue_t _gameQueue;
@@ -300,6 +360,12 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     uint64_t _identicalFrames;
     std::vector<uint8_t> _lastSubmittedPixels;
     std::atomic<uint32_t> _lastUiQueueDelayUs;
+    // Fase 5: quantas telas nativas estao abertas (0 = jogo rodando). Enquanto
+    // for > 0 o jogo fica pausado, igual a quando o app vai para o fundo.
+    std::atomic<int> _nativeScreensOpen;
+    // Fase 5: ultimo resumo de desempenho (fila principal), para a tela de
+    // relatorio. Sao os mesmos numeros do relatorio exportado.
+    NSString *_lastPerfSummary;
 }
 
 - (void)showStatus:(NSString *)status {
@@ -396,7 +462,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 
 - (void)gameTick {
     if (!_ready) return;
-    if (_paused.load()) {
+    // Fase 5: com uma tela nativa aberta o jogo pausa (o ritmo de 16 FPS nao
+    // muda: ao fechar, o temporizador volta a armar 62,5 ms por quadro).
+    if (_paused.load() || _nativeScreensOpen.load() > 0) {
         [self armTimer:250];
         _hasPreviousFrame=false;
         _hasTimerDeadline=false;
@@ -516,6 +584,39 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
             self->_controller.cloudLabel.text=[self->_cloudTelemetry shortCloudStatus];
         });
         [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
+        // Fase 5: resumo para a tela de relatorio — os mesmos numeros do
+        // relatorio exportado (SAMPLE + resumo da telemetria profunda).
+        // Montado na fila principal, que e onde UIDevice pode ser lido.
+        {
+            const double summaryFps=fps, summaryUiFps=uiFPS, summaryAvgArm=avgArm,
+                summaryPeakArm=_peakArmMs, summaryAvgPrep=avgPrep,
+                summaryAvgFrame=avgFrame, summaryPeakFrame=peakFrame;
+            const uint64_t summarySlow=slowFrames;
+            const uint64_t summaryDrops=_presentationDrops.load(std::memory_order_relaxed);
+            const double summaryUiDelay=_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0;
+            NSString *deepText=[NSString stringWithUTF8String:_deepTelemetry.summaryText().c_str()];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_lastPerfSummary=[NSString stringWithFormat:
+                    @"FPS %.1f (tela %.1f)\n"
+                    @"ARM32 medio %.1f ms | pico %.1f ms\n"
+                    @"Preparo %.2f ms\n"
+                    @"Quadro medio %.1f ms | pico %.1f ms\n"
+                    @"Lentos (>70 ms): %llu\n"
+                    @"Termico: %@\n"
+                    @"RAM: %.1f MiB\n"
+                    @"Bateria: %.0f%%\n"
+                    @"Quedas de apresentacao: %llu | atraso UI %.2f ms\n"
+                    @"\n%@",
+                    summaryFps,summaryUiFps,summaryAvgArm,summaryPeakArm,summaryAvgPrep,
+                    summaryAvgFrame,summaryPeakFrame,
+                    (unsigned long long)summarySlow,
+                    DestiniaThermalName(NSProcessInfo.processInfo.thermalState),
+                    DestiniaResidentMemoryMiB(),
+                    UIDevice.currentDevice.batteryLevel*100.0f,
+                    (unsigned long long)summaryDrops,summaryUiDelay,
+                    deepText];
+            });
+        }
 #if DESTINIA_DIAGNOSTIC_HUD
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_controller.debugHUD refreshFPS:fps
@@ -577,12 +678,176 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     [self armTimerNs:static_cast<uint64_t>(wait.count())];
 }
 
+- (void)exportReportFromView:(UIView *)sourceView {
+    // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
+    std::string text="Destinia iOS 0.5.7 build 36 - cloud telemetry\n"
+        "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
+        "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
+    if (_checkpointSymbols) {
+        text += [_checkpointSymbols UTF8String];
+    }
+    NSString *environment=[NSString stringWithFormat:
+        @"ENV_EXPORT uptime_s=%.1f battery_pct=%.1f thermal=%ld ram_mib=%.1f ui_drops=%llu ui_last_delay_ms=%.2f\n",
+        NSProcessInfo.processInfo.systemUptime,
+        UIDevice.currentDevice.batteryLevel*100.0f,
+        (long)NSProcessInfo.processInfo.thermalState,
+        DestiniaResidentMemoryMiB(),
+        (unsigned long long)_presentationDrops.load(std::memory_order_relaxed),
+        _lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0];
+    text += [environment UTF8String];
+    // Save seguro (Fase 3): quantos backups, escritas e
+    // restauracoes nesta execucao.
+    {
+        char saveStatus[512]={};
+        if (destinia_game_safe_save_status(saveStatus,
+                                           sizeof(saveStatus))) {
+            text += "SAVE_STATUS ";
+            text += saveStatus;
+            text += "\n";
+        }
+    }
+    text+=_diagnosticLog.text();
+    text+="\n";
+    text+=_deepTelemetry.reportText();
+    const auto stall=_stallWatchdog.snapshot();
+    if (stall.active) {
+        NSString *live=[NSString stringWithFormat:
+            @"WATCHDOG_EXPORT frame=%u active_ms=%.1f phase=%u previous_guest_delay_ms=%u last_guest_entry_pc=0x%08x\n",
+            stall.frame,stall.elapsedMs,static_cast<unsigned>(stall.phase),
+            stall.previousGuestDelayMs,stall.lastGuestFunctionEntryPc];
+        text += [live UTF8String];
+    }
+    NSData *data=[NSData dataWithBytes:text.data() length:text.size()];
+    NSString *filename=[NSString stringWithFormat:@"Destinia-diagnostico-%@.txt",NSUUID.UUID.UUIDString];
+    NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:filename]];
+    NSError *writeError=nil;
+    if (![data writeToURL:url options:NSDataWritingAtomic error:&writeError]) {
+        [self showStatus:@"Nao foi possivel criar o relatorio."];
+        return;
+    }
+    UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    UIView *source=sourceView ?: _controller.reportButton;
+    sheet.popoverPresentationController.sourceView=source;
+    sheet.popoverPresentationController.sourceRect=source.bounds;
+    [_controller presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentNativeScreen:(UIViewController *)screen from:(UIViewController *)from {
+    _nativeScreensOpen.fetch_add(1);
+    screen.modalPresentationStyle=UIModalPresentationFullScreen;
+    [from presentViewController:screen animated:YES completion:nil];
+}
+
+- (void)closeNativeScreen:(UIViewController *)screen {
+    __weak AppDelegate *weakSelf=self;
+    [screen dismissViewControllerAnimated:YES completion:^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        owner->_nativeScreensOpen.fetch_sub(1);
+    }];
+}
+
+// Fase 5: o que o alerta antigo chamava de "Alternar diagnostico local".
+// Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
+- (void)toggleLocalDiagnostics {
+    BOOL visible=_controller.metricsButton.hidden;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton]) button.hidden=!visible;
+    _showMetrics.store(visible);
+    _controller.statusLabel.hidden=!visible;
+    _controller.debugHUD.hidden=!visible;
+    if (!visible) { _lastProfile=nil; _controller.profileExpanded=NO; }
+}
+
+- (void)setMetricsVisible:(BOOL)visible {
+    _lastProfile=nil;
+    _controller.profileExpanded=NO;
+    _controller.statusLabel.numberOfLines=2;
+    [_controller.view setNeedsLayout];
+    _showMetrics.store(visible);
+    _controller.statusLabel.hidden=!visible;
+#if DESTINIA_DIAGNOSTIC_HUD
+    _controller.debugHUD.hidden=!visible;
+#endif
+    if (visible)
+        _controller.statusLabel.text=@"Medindo FPS e custo ARM32...";
+}
+
+- (void)openTelemetryScreen {
+    if (!DestiniaNativeScreensEnabled()) {
+        // Reserva: o alerta antigo do build 35, com o gesto funcionando.
+        __weak AppDelegate *weakSelf=self;
+        [_cloudTelemetry configureFrom:_controller toggleLocal:^{
+            AppDelegate *owner=weakSelf;
+            if (owner) [owner toggleLocalDiagnostics];
+        }];
+        return;
+    }
+    DestiniaTelemetryScreen *screen=[[DestiniaTelemetryScreen alloc] initWithTelemetry:_cloudTelemetry];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaTelemetryScreen *weakScreen=screen;
+    screen.openReport=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaTelemetryScreen *from=weakScreen;
+        if (owner && from) [owner openPerformanceScreenFrom:from];
+    };
+    screen.openSettings=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaTelemetryScreen *from=weakScreen;
+        if (owner && from) [owner openSettingsScreenFrom:from];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaTelemetryScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:_controller];
+}
+
+- (void)openPerformanceScreenFrom:(UIViewController *)from {
+    DestiniaPerformanceScreen *screen=[DestiniaPerformanceScreen new];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaPerformanceScreen *weakScreen=screen;
+    screen.snapshotProvider=^NSString *{
+        AppDelegate *owner=weakSelf;
+        return owner ? owner->_lastPerfSummary : nil;
+    };
+    screen.exportReport=^(UIButton *sender){
+        AppDelegate *owner=weakSelf;
+        if (owner) [owner exportReportFromView:sender];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaPerformanceScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
+}
+
+- (void)openSettingsScreenFrom:(UIViewController *)from {
+    DestiniaSettingsScreen *screen=[DestiniaSettingsScreen new];
+    screen.metricsVisible=_showMetrics.load();
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaSettingsScreen *weakScreen=screen;
+    screen.metricsVisibleChanged=^(BOOL visible){
+        AppDelegate *owner=weakSelf;
+        if (owner) [owner setMetricsVisible:visible];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaSettingsScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
+}
+
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)options {
     _paused.store(false);
     _showMetrics.store(false);
     _cloudTelemetry=[[DestiniaCloudTelemetry alloc] init];
     _framePresentationPending.store(false);
+    _nativeScreensOpen.store(0);
+    _lastPerfSummary=nil;
     _presentationDrops.store(0);
     _presentedFrames.store(0,std::memory_order_relaxed);
     _lastPresentedCount=0;
@@ -624,16 +889,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     _controller.cloudSettingsCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
-        [owner->_cloudTelemetry configureFrom:owner->_controller toggleLocal:^{
-            AppDelegate *live=weakSelf;
-            if (!live) return;
-            BOOL visible=live->_controller.metricsButton.hidden;
-            for (UIButton *button in @[live->_controller.metricsButton,live->_controller.profileButton,live->_controller.reportButton]) button.hidden=!visible;
-            live->_showMetrics.store(visible);
-            live->_controller.statusLabel.hidden=!visible;
-            live->_controller.debugHUD.hidden=!visible;
-            if (!visible) { live->_lastProfile=nil; live->_controller.profileExpanded=NO; }
-        }];
+        // Fase 5: gesto escondido e botao NUVEM abrem a tela de telemetria
+        // (ou o alerta antigo, se as telas estiverem desligadas).
+        [owner openTelemetryScreen];
     };
     _controller.cloudButtonCallback=_controller.cloudSettingsCallback;
     _controller.profileCallback=^{
@@ -644,78 +902,27 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
             if (owner->_ready) destinia_game_profile_next();
         });
     };
+    _controller.settingsCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openSettingsScreenFrom:owner->_controller];
+    };
     _controller.reportCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
-        // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
-        {
-            std::string text="Destinia iOS 0.5.7 build 36 - cloud telemetry\n"
-                "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
-                "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
-            if (owner->_checkpointSymbols) {
-                text += [owner->_checkpointSymbols UTF8String];
-            }
-            NSString *environment=[NSString stringWithFormat:
-                @"ENV_EXPORT uptime_s=%.1f battery_pct=%.1f thermal=%ld ram_mib=%.1f ui_drops=%llu ui_last_delay_ms=%.2f\n",
-                NSProcessInfo.processInfo.systemUptime,
-                UIDevice.currentDevice.batteryLevel*100.0f,
-                (long)NSProcessInfo.processInfo.thermalState,
-                DestiniaResidentMemoryMiB(),
-                (unsigned long long)owner->_presentationDrops.load(std::memory_order_relaxed),
-                owner->_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0];
-            text += [environment UTF8String];
-            // Save seguro (Fase 3): quantos backups, escritas e
-            // restauracoes nesta execucao.
-            {
-                char saveStatus[512]={};
-                if (destinia_game_safe_save_status(saveStatus,
-                                                   sizeof(saveStatus))) {
-                    text += "SAVE_STATUS ";
-                    text += saveStatus;
-                    text += "\n";
-                }
-            }
-            text+=owner->_diagnosticLog.text();
-            text+="\n";
-            text+=owner->_deepTelemetry.reportText();
-            const auto stall=owner->_stallWatchdog.snapshot();
-            if (stall.active) {
-                NSString *live=[NSString stringWithFormat:
-                    @"WATCHDOG_EXPORT frame=%u active_ms=%.1f phase=%u previous_guest_delay_ms=%u last_guest_entry_pc=0x%08x\n",
-                    stall.frame,stall.elapsedMs,static_cast<unsigned>(stall.phase),
-                    stall.previousGuestDelayMs,stall.lastGuestFunctionEntryPc];
-                text += [live UTF8String];
-            }
-            NSData *data=[NSData dataWithBytes:text.data() length:text.size()];
-            NSString *filename=[NSString stringWithFormat:@"Destinia-diagnostico-%@.txt",NSUUID.UUID.UUIDString];
-            NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:filename]];
-            NSError *writeError=nil;
-            if (![data writeToURL:url options:NSDataWritingAtomic error:&writeError]) {
-                [owner showStatus:@"Nao foi possivel criar o relatorio."];
-                return;
-            }
-            UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-            sheet.popoverPresentationController.sourceView=owner->_controller.reportButton;
-            sheet.popoverPresentationController.sourceRect=owner->_controller.reportButton.bounds;
-            [owner->_controller presentViewController:sheet animated:YES completion:nil];
+        if (!DestiniaNativeScreensEnabled()) {
+            // Reserva: exportacao direta, como no build 35.
+            [owner exportReportFromView:owner->_controller.reportButton];
+            return;
         }
+        // Fase 5: RELATORIO abre a tela de relatorio; a exportacao continua
+        // dentro dela, com o mesmo texto de antes.
+        [owner openPerformanceScreenFrom:owner->_controller];
     };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
-        owner->_lastProfile=nil;
-        owner->_controller.profileExpanded=NO;
-        owner->_controller.statusLabel.numberOfLines=2;
-        [owner->_controller.view setNeedsLayout];
-        const bool enable=!owner->_showMetrics.load();
-        owner->_showMetrics.store(enable);
-        owner->_controller.statusLabel.hidden=!enable;
-#if DESTINIA_DIAGNOSTIC_HUD
-        owner->_controller.debugHUD.hidden=!enable;
-#endif
-        if (enable)
-            owner->_controller.statusLabel.text=
-                @"Medindo FPS e custo ARM32...";
+        [owner setMetricsVisible:!owner->_showMetrics.load()];
     };
     auto sendTouchAction = ^(CGPoint point, int type) {
         AppDelegate *owner = weakSelf;

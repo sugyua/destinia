@@ -66,7 +66,10 @@ public:
         maxTimerMs_=std::max(maxTimerMs_,static_cast<double>(item.timerLateMs));
         ++armHistogram_[histogramBucket(a)];
     }
-    std::string reportText() const {
+    // Resumo curto (soma, percentis e histograma) para a tela de relatorio
+    // (Fase 5). Sao os mesmos numeros do relatorio exportado, sem as linhas
+    // DEEP_FRAME (que podem passar de 800 KB com 4096 quadros guardados).
+    std::string summaryText() const {
         std::vector<DeepFrame> frames;
         uint64_t total,slow,over250,over500,over2000,pauses,profile;
         double maxArm,maxGap,maxTimer;
@@ -90,7 +93,7 @@ public:
             ui.push_back(f.uiQueueDelayMs);
         }
         std::string out;
-        out.reserve(1280+frames.size()*192);
+        out.reserve(1280);
         char line[512];
         std::snprintf(line,sizeof(line),
             "DEEP_SUMMARY frames_total=%llu frames_retained=%zu capacity=%zu slow_gap_70=%llu arm_over250=%llu arm_over500=%llu arm_over2000=%llu next_pause_500=%llu profile_frames=%llu peak_arm_ms=%.2f peak_gap_ms=%.2f peak_timer_late_ms=%.2f\n",
@@ -111,6 +114,22 @@ public:
                           names[i],(unsigned long long)hist[i]);
             out+=line;
         }
+        return out;
+    }
+    std::string reportText() const {
+        // O resumo vem de summaryText(); aqui so entram as linhas DEEP_FRAME.
+        // O texto exportado continua byte a byte igual ao de antes.
+        std::vector<DeepFrame> frames;
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            frames.reserve(size_);
+            const size_t start=(next_+kCapacity-size_)%kCapacity;
+            for(size_t i=0;i<size_;++i) frames.push_back(history_[(start+i)%kCapacity]);
+        }
+        std::string out;
+        out.reserve(1280+frames.size()*192);
+        out+=summaryText();
+        char line[512];
         out+="DEEP_FIELDS uptime_ms frame arm_ms prep_ms gap_ms timer_late_ms next_request_ms previous_request_ms ui_queue_last_ms drops_total last_guest_entry_pc profile\n";
         for(const auto &f:frames) {
             std::snprintf(line,sizeof(line),
