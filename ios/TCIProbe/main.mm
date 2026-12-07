@@ -3,6 +3,7 @@
 #import "DestiniaDiagnosticHUD.h"
 #import "DestiniaCloudTelemetry.h"
 #import "DestiniaControllerBridge.h"
+#import "DestiniaScreens.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
 #include "stall_watchdog.h"
@@ -259,6 +260,18 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (strong,nonatomic) UIWindow *window;
 @end
 
+// Fase 5: telas nativas desligadas (runtime ou compile-time) = comportamento
+// do build 35: botao NUVEM e gesto abrem o alerta "Telemetria privada".
+static BOOL DestiniaNativeScreensEnabled(void) {
+#if !DESTINIA_NATIVE_SCREENS
+    return NO;
+#else
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    if (![defaults objectForKey:DESTINIA_SCREENS_NATIVE_KEY]) return YES;
+    return [defaults boolForKey:DESTINIA_SCREENS_NATIVE_KEY];
+#endif
+}
+
 @implementation AppDelegate {
     dispatch_queue_t _gameQueue;
     dispatch_source_t _timer;
@@ -297,6 +310,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     uint64_t _identicalFrames;
     std::vector<uint8_t> _lastSubmittedPixels;
     std::atomic<uint32_t> _lastUiQueueDelayUs;
+    // Fase 5: quantas telas nativas estao abertas (0 = jogo rodando). Enquanto
+    // for > 0 o jogo fica pausado, igual a quando o app vai para o fundo.
+    std::atomic<int> _nativeScreensOpen;
 }
 
 - (void)showStatus:(NSString *)status {
@@ -393,7 +409,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 
 - (void)gameTick {
     if (!_ready) return;
-    if (_paused.load()) {
+    // Fase 5: com uma tela nativa aberta o jogo pausa (o ritmo de 16 FPS nao
+    // muda: ao fechar, o temporizador volta a armar 62,5 ms por quadro).
+    if (_paused.load() || _nativeScreensOpen.load() > 0) {
         [self armTimer:250];
         _hasPreviousFrame=false;
         _hasTimerDeadline=false;
@@ -563,12 +581,60 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     [self armTimerNs:static_cast<uint64_t>(wait.count())];
 }
 
+- (void)presentNativeScreen:(UIViewController *)screen from:(UIViewController *)from {
+    _nativeScreensOpen.fetch_add(1);
+    screen.modalPresentationStyle=UIModalPresentationFullScreen;
+    [from presentViewController:screen animated:YES completion:nil];
+}
+
+- (void)closeNativeScreen:(UIViewController *)screen {
+    __weak AppDelegate *weakSelf=self;
+    [screen dismissViewControllerAnimated:YES completion:^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        owner->_nativeScreensOpen.fetch_sub(1);
+    }];
+}
+
+// Fase 5: o que o alerta antigo chamava de "Alternar diagnostico local".
+// Mostra/esconde a fileira DADOS/PERFIL/RELATORIO e as metricas.
+- (void)toggleLocalDiagnostics {
+    BOOL visible=_controller.metricsButton.hidden;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton]) button.hidden=!visible;
+    _showMetrics.store(visible);
+    _controller.statusLabel.hidden=!visible;
+    _controller.debugHUD.hidden=!visible;
+    if (!visible) { _lastProfile=nil; _controller.profileExpanded=NO; }
+}
+
+- (void)openTelemetryScreen {
+    if (!DestiniaNativeScreensEnabled()) {
+        // Reserva: o alerta antigo do build 35, com o gesto funcionando.
+        __weak AppDelegate *weakSelf=self;
+        [_cloudTelemetry configureFrom:_controller toggleLocal:^{
+            AppDelegate *owner=weakSelf;
+            if (owner) [owner toggleLocalDiagnostics];
+        }];
+        return;
+    }
+    DestiniaTelemetryScreen *screen=[[DestiniaTelemetryScreen alloc] initWithTelemetry:_cloudTelemetry];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaTelemetryScreen *weakScreen=screen;
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaTelemetryScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:_controller];
+}
+
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)options {
     _paused.store(false);
     _showMetrics.store(false);
     _cloudTelemetry=[[DestiniaCloudTelemetry alloc] init];
     _framePresentationPending.store(false);
+    _nativeScreensOpen.store(0);
     _presentationDrops.store(0);
     _presentedFrames.store(0,std::memory_order_relaxed);
     _lastPresentedCount=0;
@@ -602,16 +668,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     _controller.cloudSettingsCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
-        [owner->_cloudTelemetry configureFrom:owner->_controller toggleLocal:^{
-            AppDelegate *live=weakSelf;
-            if (!live) return;
-            BOOL visible=live->_controller.metricsButton.hidden;
-            for (UIButton *button in @[live->_controller.metricsButton,live->_controller.profileButton,live->_controller.reportButton]) button.hidden=!visible;
-            live->_showMetrics.store(visible);
-            live->_controller.statusLabel.hidden=!visible;
-            live->_controller.debugHUD.hidden=!visible;
-            if (!visible) { live->_lastProfile=nil; live->_controller.profileExpanded=NO; }
-        }];
+        // Fase 5: gesto escondido e botao NUVEM abrem a tela de telemetria
+        // (ou o alerta antigo, se as telas estiverem desligadas).
+        [owner openTelemetryScreen];
     };
     _controller.cloudButtonCallback=_controller.cloudSettingsCallback;
     _controller.profileCallback=^{

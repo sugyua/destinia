@@ -86,6 +86,15 @@
 - (void)flush;
 - (NSString *)shortCloudStatus;
 - (void)configureFrom:(UIViewController *)controller toggleLocal:(void (^)(void))toggle;
+// Fase 5: nucleo sem UI, usado pela tela de telemetria. O completion roda na
+// fila principal. O alerta antigo (configureFrom:) continua usando os mesmos
+// metodos por baixo, com o comportamento de antes.
+- (void)testEndpoint:(NSString *)endpoint token:(NSString *)token completion:(void (^)(BOOL ok, NSString *message))completion;
+- (void)importConfigString:(NSString *)value completion:(void (^)(BOOL ok, NSString *message))completion;
+- (NSString *)currentEndpoint;
+- (NSString *)currentToken;
+- (NSString *)detailedStatus;
+- (void)disableSending;
 @end
 
 @implementation DestiniaCloudTelemetry {
@@ -193,9 +202,33 @@
         [controller presentViewController:a animated:YES completion:nil];
     });
 }
-- (void)testEndpoint:(NSString *)e token:(NSString *)t from:(UIViewController *)controller toggle:(void (^)(void))toggle {
+// Fase 5: leitura do estado para a tela de telemetria.
+// So podem ser chamados fora da fila interna (_queue), como shortCloudStatus.
+- (NSString *)currentEndpoint {
+    __block NSString *result = nil;
+    dispatch_sync(_queue, ^{ result = [self->_endpoint copy]; });
+    return result ?: @"";
+}
+- (NSString *)currentToken {
+    __block NSString *result = nil;
+    dispatch_sync(_queue, ^{ result = [self->_token copy]; });
+    return result ?: @"";
+}
+- (NSString *)detailedStatus {
+    __block NSString *result = nil;
+    dispatch_sync(_queue, ^{ result = [self->_status copy]; });
+    return result ?: @"";
+}
+- (void)disableSending {
+    dispatch_async(_queue,^{
+        ++self->_generation;self->_endpoint=@"";self->_token=@"";[self->_samples removeAllObjects];self->_status=@"Desativado.";
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.endpoint"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.token"];
+    });
+}
+- (void)testEndpoint:(NSString *)e token:(NSString *)t completion:(void (^)(BOOL ok, NSString *message))completion {
     if(![self validEndpoint:e token:t]){
-        [self showResult:@"URL invalida: use a URL HTTPS do Apps Script terminada em /exec e token de pelo menos 32 caracteres." from:controller toggle:toggle];return;
+        if (completion) completion(NO, @"URL invalida: use a URL HTTPS do Apps Script terminada em /exec e token de pelo menos 32 caracteres.");
+        return;
     }
     dispatch_async(_queue,^{
         NSDictionary *payload=@{@"token":t,@"version":@"0.5.7",@"build":@35,@"session":self->_session,@"batch":NSUUID.UUID.UUIDString,@"samples":@[@{@"kind":@"sample",@"phase":@(-1),@"uptime_s":@(NSProcessInfo.processInfo.systemUptime)}]};
@@ -225,17 +258,29 @@
             }else{
                 message=@"Resposta inesperada (nao JSON). Confira a URL /exec e a implantacao publica do Apps Script.";
             }
-            [self showResult:message from:controller toggle:toggle];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) completion(ok, message);
+            });
         }] resume];
     });
 }
-- (void)importConfig:(NSString *)value from:(UIViewController *)controller toggle:(void (^)(void))toggle {
-    if(value.length>8192){[self showResult:@"Configuracao muito grande." from:controller toggle:toggle];return;}
+- (void)testEndpoint:(NSString *)e token:(NSString *)t from:(UIViewController *)controller toggle:(void (^)(void))toggle {
+    [self testEndpoint:e token:t completion:^(BOOL ok, NSString *message) {
+        [self showResult:message from:controller toggle:toggle];
+    }];
+}
+- (void)importConfigString:(NSString *)value completion:(void (^)(BOOL ok, NSString *message))completion {
+    if(value.length>8192){if (completion) completion(NO, @"Configuracao muito grande.");return;}
     id parsed=[NSJSONSerialization JSONObjectWithData:[value dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if(![parsed isKindOfClass:NSDictionary.class] || ![parsed[@"url"] isKindOfClass:NSString.class] || ![parsed[@"token"] isKindOfClass:NSString.class]){
-        [self showResult:@"QR invalido. Use JSON com os campos url e token." from:controller toggle:toggle];return;
+        if (completion) completion(NO, @"QR invalido. Use JSON com os campos url e token.");return;
     }
-    [self testEndpoint:parsed[@"url"] token:parsed[@"token"] from:controller toggle:toggle];
+    [self testEndpoint:parsed[@"url"] token:parsed[@"token"] completion:completion];
+}
+- (void)importConfig:(NSString *)value from:(UIViewController *)controller toggle:(void (^)(void))toggle {
+    [self importConfigString:value completion:^(BOOL ok, NSString *message) {
+        [self showResult:message from:controller toggle:toggle];
+    }];
 }
 - (void)configureFrom:(UIViewController *)controller toggleLocal:(void (^)(void))toggle {
     dispatch_async(_queue,^{
@@ -263,10 +308,7 @@
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[self importConfig:v from:controller toggle:toggle];});
             }]];
             [alert addAction:[UIAlertAction actionWithTitle:@"Desativar envio" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a){
-                dispatch_async(self->_queue,^{
-                    ++self->_generation;self->_endpoint=@"";self->_token=@"";[self->_samples removeAllObjects];self->_status=@"Desativado.";
-                    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.endpoint"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.token"];
-                });
+                [self disableSending];
             }]];
             [alert addAction:[UIAlertAction actionWithTitle:@"Alternar diagnostico local" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a){if(toggle)toggle();}]];
             [alert addAction:[UIAlertAction actionWithTitle:@"Fechar" style:UIAlertActionStyleCancel handler:nil]];
