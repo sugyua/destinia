@@ -347,7 +347,7 @@ jobs:
           ROOT="/tmp/tci-probe-package"
           APP="$ROOT/Payload/TCIProbe.app"
 
-          mkdir -p "$APP"
+          mkdir -p "$APP" "$APP/res"
           cp game/lib/armeabi/libdestinia_jni.so "$APP/libdestinia_jni.so"
           cp /tmp/destinia-game-source.json "$APP/GameSource.json"
           cp -R game/assets "$APP/assets"
