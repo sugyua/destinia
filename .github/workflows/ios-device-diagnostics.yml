@@ -376,6 +376,7 @@ jobs:
             ios/TCIProbe/DestiniaSound.mm \
             ios/TCIProbe/DestiniaSafeSave.cpp \
             ios/TCIProbe/DestiniaScreens.mm \
+            ios/TCIProbe/DestiniaCloudTelemetry.mm \
             /tmp/unicorn-tci-ios-build/libunicorn-static.a \
             /tmp/unicorn-tci-ios-build/libarm-softmmu.a \
             /tmp/unicorn-tci-ios-build/libunicorn-common.a \
