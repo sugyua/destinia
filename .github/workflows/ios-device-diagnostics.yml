@@ -1,16 +1,18 @@
-# FASE 6 LIGADA + FALHA SEGURA — BUILD 41 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
+# COMBATE DESLIGADO — BUILD 42 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
 # Colar pelo navegador do Marcio em: sugyua/destinia, ramo ios/oficial,
 # arquivo .github/workflows/ios-device-diagnostics.yml (substituir o conteudo).
-# Base: workflow do build 40 que rodou verde (run 47870838875), com estas mudancas:
-# - versao 0.5.7.40 -> 0.5.7.41, CFBundleVersion 40 -> 41
-# - O hook do combate nativo continua LIGADO (-DDESTINIA_NATIVE_COMBAT=1 no
-#   clang++ do IPA). A mudanca desta vez esta no CODIGO (commit ace3cb5):
-#   o build 40 crashou/travou no primeiro hit porque os retornos de erro
-#   dos callbacks nao escreviam R0 e o chamador fabricava acerto/critico.
-#   Agora toda falha escreve R0=0 (failReturnZero), loadGame tolera a
-#   tabela Game+0x4a70 ilegivel e install() resolve a GOT com avidez.
+# Base: workflow do build 41 que rodou verde (run 47891150759), com estas mudancas:
+# - versao 0.5.7.41 -> 0.5.7.42, CFBundleVersion 41 -> 42
+# - O hook do combate nativo esta DESLIGADO neste build: a linha
+#   -DDESTINIA_NATIVE_COMBAT=1 foi REMOVIDA do clang++ do IPA. O build 40
+#   crashou no primeiro hit e o build 41 crashou de novo no primeiro golpe
+#   acertado, mesmo com a correcao failReturnZero (commit ace3cb5) — a causa
+#   real ainda esta sendo investigada em paralelo. Sem a flag, o hook nao e
+#   instalado e o jogo volta ao comportamento da build 39 (abre e joga, com
+#   as travas de sempre, sem crash no primeiro golpe). A correcao do build 41
+#   fica no codigo, dormente, sem efeito.
 # - Antes de testar: copia do save verdadeiro (o save do Marcio nao foi
-#   confirmado como bem depois do crash da 40).
+#   confirmado como bem depois do crash da 40/41).
 # - IPA: flag -DDESTINIA_NATIVE_SINGLE_MODE=1 mantida (Fase 7).
 # - Teste do loader ARM32 (probe_host_test): compila com -DDESTINIA_NATIVE_SOUND=0
 #   e -DDESTINIA_NATIVE_SAFE_SAVE=0 porque DestiniaSound.mm usa AVAudioSession
@@ -373,7 +375,6 @@ jobs:
             -DDESTINIA_NATIVE_SCREEN=1 \
             -DDESTINIA_STALL_DIAGNOSTICS=1 \
             -DDESTINIA_NATIVE_SINGLE_MODE=1 \
-            -DDESTINIA_NATIVE_COMBAT=1 \
             -std=c++17 \
             -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
             ios/TCIProbe/main.mm \
@@ -412,9 +413,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.41</string>
+            <string>0.5.7.42</string>
             <key>CFBundleVersion</key>
-            <string>41</string>
+            <string>42</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
