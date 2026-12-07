@@ -27,6 +27,7 @@ extern "C" int destinia_game_touch(
     char *message, size_t capacity);
 extern "C" void destinia_game_close(void);
 extern "C" void destinia_game_profile_next(void);
+extern "C" uint32_t destinia_game_single_mode_blocked(void);
 extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_status(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_event(char *out,size_t capacity);
@@ -375,6 +376,24 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     });
 }
 
+// Fase 7, opcao (a): o jogador tentou entrar no Multi Mode. O jogo ja
+// voltou sozinho ao menu principal, sem esperar rede; o aviso so explica
+// que o modo online nao existe. Nao pausa o jogo: atras do aviso esta o
+// menu principal parado, e o toque fica bloqueado enquanto o aviso esta
+// na tela. Se outro aviso ja estiver aberto, este e dispensado.
+- (void)showSingleModeNotice {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_controller.presentedViewController) return;
+        UIAlertController *alert=[UIAlertController
+            alertControllerWithTitle:@"Só modo individual"
+            message:@"O modo online (Multi Mode) não está disponível. O jogo continua só no modo individual, sem mudar nada."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+            style:UIAlertActionStyleDefault handler:nil]];
+        [self->_controller presentViewController:alert animated:YES completion:nil];
+    });
+}
+
 - (void)showPixels:(const std::vector<uint8_t> &)pixels
           frameNum:(uint32_t)frameNumber {
     // Skip unchanged images only. The guest still runs every scheduled tick.
@@ -503,6 +522,18 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     const auto emulationFinished=std::chrono::steady_clock::now();
     _stallWatchdog.phase(destinia::StallPhase::Pixels);
     ++_frameIndex;
+    // Fase 7, opcao (a): o hook do login do Multi ja desfez a espera de
+    // rede e devolveu o jogo ao menu principal; aqui so aparece o aviso
+    // e fica o registro no log de diagnostico.
+    const uint32_t singleModeBlocked=destinia_game_single_mode_blocked();
+    if (singleModeBlocked>0) {
+        NSString *entry=[NSString stringWithFormat:
+            @"SINGLE_MODE login Multi bloqueado (%u vez(es)): Menu.state 8 -> 1, sem tentativa de rede",
+            singleModeBlocked];
+        _diagnosticLog.add([entry UTF8String]);
+        NSLog(@"%@",entry);
+        [self showSingleModeNotice];
+    }
     [self showPixels:_reusablePixels frameNum:_frameIndex];
     if (error[0] && std::strncmp(error,"TOP ARM32:",10)==0) {
         _stallWatchdog.phase(destinia::StallPhase::Diagnostics);

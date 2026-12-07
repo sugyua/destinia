@@ -1,6 +1,7 @@
 #include "arm_import_runtime.h"
 #include "DestiniaSound.h"
 #include "destinia_screenfx.h"
+#include "destinia_single_mode.h"
 #include "stall_watchdog.h"
 #include "portuguese_text.h"
 #include <algorithm>
@@ -95,6 +96,7 @@ ArmImportRuntime::~ArmImportRuntime() {
     if (fastDarkScreenHook_) uc_hook_del(uc_,fastDarkScreenHook_);
     if (fastGrayScreenHook_) uc_hook_del(uc_,fastGrayScreenHook_);
     if (fastBlurScreenHook_) uc_hook_del(uc_,fastBlurScreenHook_);
+    if (singleModeHook_) uc_hook_del(uc_,singleModeHook_);
     // Unicorn must release the borrowed host memory before vector storage dies.
     if (hasDirectHeap_)
         uc_mem_unmap(uc_,kHeapBase,kHeapSize);
@@ -2471,6 +2473,43 @@ bool ArmImportRuntime::enableNativeBrightScreen(
     return true;
 }
 
+// Fase 7, opcao (a) — Multi Mode desligado, sem remover nada.
+// O hook observa o retorno do Comm_flush() do login do Multi (o BL em
+// 0x22cc6, dentro de MenuCanvas_mKeyPressed, estado 8). Quando o flush
+// acabou de por a espera de rede (MMain.netState = 1), o handler desfaz
+// o efeito: netState volta a 0 (o MMain_run nunca ve a espera e nunca
+// dispara o erro 15), Comm.pendingSendLen volta a 0 (nada para enviar) e
+// Menu.state volta a 1 (menu principal). O pacote de 111 bytes fica
+// parado no sendBuf do convidado e ninguem o consome no iPhone. As
+// funcoes Comm_* continuam intactas e todos os outros chamadores de
+// Comm_flush() passam direto, sem o hook tocar em nada.
+// Sem o hook (flag desligada) o jogo volta ao comportamento do build 35.
+bool ArmImportRuntime::enableSingleModeMenu(
+    uint32_t imageBase, std::string &error) {
+    namespace single = destinia::single_mode;
+    const uint32_t callSite = imageBase + single::kLoginFlushCallSite;
+    uint8_t site[sizeof(single::kLoginSiteBytes)] = {};
+    if (!readBytes(callSite, site, sizeof(site)) ||
+        !single::validateLoginSite(site, sizeof(site))) {
+        error = "Single Mode: assinatura do login Multi inesperada";
+        return false;
+    }
+    singleModeMenuAddress_ = imageBase + single::kMenuOffset;
+    singleModeMMainAddress_ = imageBase + single::kMMainOffset;
+    singleModeCommAddress_ = imageBase + single::kCommOffset;
+    const uint32_t returnSite =
+        imageBase + single::kLoginFlushReturnSite;
+    const uc_err hooked = uc_hook_add(
+        uc_, &singleModeHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onSingleModeLoginReturn), this,
+        returnSite, returnSite);
+    if (hooked != UC_ERR_OK) {
+        error = std::string("Single Mode hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
 void ArmImportRuntime::onFastBrightScreen(
     uc_engine *, uint64_t, uint32_t, void *opaque) {
     auto *rt = static_cast<ArmImportRuntime *>(opaque);
@@ -2703,6 +2742,40 @@ void ArmImportRuntime::onFastBlurScreen(
     blurScreenPixels(target.pixels, target.width, target.height);
     rt->screenFxFlush(target);
     ++rt->nativeBlurScreenCalls_;
+}
+
+void ArmImportRuntime::onSingleModeLoginReturn(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    namespace single = destinia::single_mode;
+    uint32_t menuState = 0;
+    uint16_t netState = 0;
+    // Qualquer leitura que falhe nao faz nada: o fluxo original do
+    // build 35 segue (espera e erro 15). Nunca parar a emulacao aqui.
+    if (!rt->readBytes(
+            rt->singleModeMenuAddress_ + single::kMenuStateOffset,
+            &menuState, sizeof(menuState)) ||
+        !rt->readBytes(
+            rt->singleModeMMainAddress_ + single::kMMainNetStateOffset,
+            &netState, sizeof(netState)) ||
+        !single::shouldUndoLogin(menuState, netState)) {
+        return;
+    }
+    const uint32_t backToMainMenu = single::kMenuStateMainMenu;
+    const uint16_t noNetWait = 0;
+    const uint32_t nothingPending = 0;
+    if (!rt->writeBytes(
+            rt->singleModeMMainAddress_ + single::kMMainNetStateOffset,
+            &noNetWait, sizeof(noNetWait)) ||
+        !rt->writeBytes(
+            rt->singleModeCommAddress_ + single::kCommPendingSendLenOffset,
+            &nothingPending, sizeof(nothingPending)) ||
+        !rt->writeBytes(
+            rt->singleModeMenuAddress_ + single::kMenuStateOffset,
+            &backToMainMenu, sizeof(backToMainMenu))) {
+        return;
+    }
+    rt->singleModeBlockedCount_.fetch_add(1u, std::memory_order_relaxed);
 }
 
 } // namespace destinia

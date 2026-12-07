@@ -1,5 +1,6 @@
 #pragma once
 #include <unicorn/unicorn.h>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -48,6 +49,16 @@ public:
     bool enableNativeDarkScreen(uint32_t imageBase, std::string &error);
     bool enableNativeGrayScreen(uint32_t imageBase, std::string &error);
     bool enableNativeBlurScreen(uint32_t imageBase, std::string &error);
+    // Fase 7, opcao (a): desliga o Multi Mode no menu. Instala um hook no
+    // retorno do Comm_flush() do login do Multi que desfaz a espera de
+    // rede e devolve o jogador ao menu principal. Nenhuma funcao Comm_* e
+    // removida; sem a flag o jogo volta ao comportamento do build 35.
+    bool enableSingleModeMenu(uint32_t imageBase, std::string &error);
+    // Quantos logins do Multi foram bloqueados desde a ultima leitura
+    // (zera o contador ao ler; chamado a cada quadro pelo main.mm).
+    uint32_t takeSingleModeBlockedCount() {
+        return singleModeBlockedCount_.exchange(0u, std::memory_order_relaxed);
+    }
     bool enableStallFunctionCheckpoints(const std::vector<uint32_t> &entries,
                                         std::string &error);
     bool selfTest(std::string &error);
@@ -109,6 +120,7 @@ private:
     bool screenFxAcquire(uint32_t handle, bool allowScreen,
                          ScreenFxTarget &target);
     void screenFxFlush(const ScreenFxTarget &target);
+    static void onSingleModeLoginReturn(uc_engine *, uint64_t, uint32_t, void *);
     static void onJniCode(uc_engine *, uint64_t, uint32_t, void *);
     void dispatchJni(uint32_t address);
     bool installJni(std::string &error);
@@ -166,6 +178,13 @@ private:
     uint64_t nativeDarkScreenCalls_ = 0;
     uint64_t nativeGrayScreenCalls_ = 0;
     uint64_t nativeBlurScreenCalls_ = 0;
+    // Fase 7, opcao (a): hook do retorno do login do Multi + enderecos
+    // das structs do convidado (Menu, MMain, Comm) e contador de bloqueios.
+    uc_hook singleModeHook_ = 0;
+    uint32_t singleModeMenuAddress_ = 0;
+    uint32_t singleModeMMainAddress_ = 0;
+    uint32_t singleModeCommAddress_ = 0;
+    std::atomic<uint32_t> singleModeBlockedCount_{0};
     uint32_t drawScreenGrpCtxPtr_ = 0;
     // Buffer reutilizavel do flash do golpe critico (build 35, Fase 0):
     // guarda os indices de origem lidos do convidado, sem alocar por chamada.
