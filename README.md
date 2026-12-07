@@ -1,3 +1,15 @@
+# Destinia — PC 0.17.4 Beta · iOS nativo 0.5.7 build 35
+
+> **iOS nativo — versão 0.5.7, build 35 (Fase 0).** Em desenvolvimento no ramo `ios/b35-fase0` (ainda não está na main). Roda o jogo original ARM32 traduzido para o iPhone, sem WebView. **Regra de ouro: o jogo foi feito para rodar a 16 FPS, com 62,5 ms por quadro.** Não tentar 30 ou 60 FPS.
+>
+> **Teste no iPhone já feito (07/12/2026, 02:27–02:31):** 110 amostras, FPS típico 11,68, 9 travamentos somando ~9,8 s, arm_peak máximo 2.324 ms — praticamente igual ao build 34. O build 35 não resolveu o golpe crítico; só a reescrita nativa do combate (Fase 6) resolve.
+>
+> Instalar pelo LiveContainer (artefato `TCIProbe-iOS-unsigned` no repositório privado `sugyua/Destinia_iOS_Builds`) ou pela loja Sugyua Store (SideStore), que já lista o Destinia 0.5.7.35. Depois de instalar, reative a telemetria no botão **NUVEM** ("Testar e ativar").
+>
+> O que mudou no build 35: flash do golpe crítico otimizado, conversão da imagem reutiliza buffers em vez de alocar 384 KB por quadro, telemetria manda 0.5.7 / build 35 e mostra o status "Nuvem:" na tela.
+
+---
+
 # Destinia 0.17.4 Beta
 
 > **Versão 0.17.4 Beta (05/11/2026).** O menu principal mostra a versão atual, lida do arquivo VERSION durante a compilação; inclui sincronização com as releases 0.17.0 a 0.17.4 e atualizações acumuladas 0.13 a 0.17.
