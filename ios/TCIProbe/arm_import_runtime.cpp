@@ -1,4 +1,5 @@
 #include "arm_import_runtime.h"
+#include "DestiniaSound.h"
 #include "stall_watchdog.h"
 #include "portuguese_text.h"
 #include <algorithm>
@@ -17,6 +18,13 @@
 
 namespace destinia {
 namespace {
+
+// Fase 2: som nativo. Compilar com -DDESTINIA_NATIVE_SOUND=0 volta ao
+// comportamento antigo (chamadas de som ignoradas).
+#ifndef DESTINIA_NATIVE_SOUND
+#define DESTINIA_NATIVE_SOUND 1
+#endif
+
 constexpr uint32_t kHeapBase = 0x30000000;
 constexpr uint32_t kHeapSize = 0x04000000;
 constexpr uint32_t kTestBase = 0x33ff0000;
@@ -1588,7 +1596,26 @@ void ArmImportRuntime::dispatchJni(uint32_t address) {
             return;
         }
     } else if (index==141) { // CallStaticVoidMethod
-        // Som, vibracao, anuncios e compras serao tratados no frontend.
+        // Fase 2: som nativo. Os outros metodos (vibracao, anuncios,
+        // compras, log) continuam ignorados como antes.
+        // Convencao JNI: R0=env, R1=clazz, R2=methodID, R3=1o argumento,
+        // resto na pilha. Igual ao host Windows (host/main.cpp, J(141)):
+        // playSound(id) com id em R3; setSoundVolume(ch, ?, level) com
+        // ch em R3 e level na pilha em SP+4.
+#if DESTINIA_NATIVE_SOUND
+        if (c==5) { // playSound
+            SoundManager::shared().playSound(static_cast<int>(d));
+        } else if (c==6) { // setSoundVolume
+            uint32_t sp=0;
+            uint32_t level=5;
+            if (readReg(UC_ARM_REG_SP,sp)) {
+                uint32_t stackLevel=0;
+                if (readBytes(sp+4,&stackLevel,4)) level=stackLevel;
+            }
+            SoundManager::shared().setVolume(
+                static_cast<int>(d),static_cast<int>(level));
+        }
+#endif
         writeResult=false;
     } else {
         fail("JNI ainda nao implementado: "+std::to_string(index));
