@@ -86,6 +86,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^profileCallback)(void);
 @property (nonatomic,copy) void (^reportCallback)(void);
 @property (nonatomic,copy) void (^settingsCallback)(void);
+// Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
+// virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
+@property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
 @property (nonatomic,strong) UIButton *metricsButton;
 @property (nonatomic,strong) UIButton *profileButton;
 @property (nonatomic,strong) UIButton *reportButton;
@@ -109,6 +112,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.view=[[UIView alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.view.backgroundColor=[UIColor blackColor];
     self.view.multipleTouchEnabled=YES;
+    self.activeTouches=[NSMutableDictionary dictionary];
 
     self.gameView=[[UIImageView alloc] initWithFrame:self.view.bounds];
     self.gameView.autoresizingMask=
@@ -245,22 +249,44 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 }
 
 - (void)forwardTouches:(NSSet<UITouch *> *)touches type:(int)type {
-    UITouch *touch=[touches anyObject];
-    if (!touch || !self.touchCallback) return;
-    const CGPoint p=[touch locationInView:self.view];
+    if (!self.touchCallback) return;
     const CGSize size=self.view.bounds.size;
     const CGFloat scale=MIN(size.width/kWidth,size.height/kHeight);
     if (scale<=0) return;
     const CGFloat left=(size.width-kWidth*scale)/2;
     const CGFloat top=(size.height-kHeight*scale)/2;
-    const CGFloat x=(p.x-left)/scale;
-    const CGFloat y=(p.y-top)/scale;
-    if (type==0 &&
-        (x<0 || y<0 || x>=kWidth || y>=kHeight)) return;
-    const CGPoint converted=CGPointMake(
-        MAX(0,MIN(kWidth-1,x)),
-        MAX(0,MIN(kHeight-1,y)));
-    self.touchCallback(converted,type);
+    // Fase 5: encaminha TODOS os dedos do conjunto, nao so um. Antes, so
+    // [touches anyObject] chegava ao jogo — segurar um botao virtual e
+    // tocar outro ao mesmo tempo perdia um dos dois. O controle fisico ja
+    // manda varios toques ao mesmo tempo pelo mesmo caminho (o jogo aceita);
+    // aqui o toque virtual ganha o mesmo tratamento. O envio continua sendo
+    // o mesmo bloco touchCallback do controle fisico, sem atraso novo.
+    for (UITouch *touch in touches) {
+        NSValue *key=[NSValue valueWithNonretainedObject:touch];
+        const CGPoint p=[touch locationInView:self.view];
+        const CGFloat x=(p.x-left)/scale;
+        const CGFloat y=(p.y-top)/scale;
+        const CGPoint converted=CGPointMake(
+            MAX(0,MIN(kWidth-1,x)),
+            MAX(0,MIN(kHeight-1,y)));
+        if (type==0) {
+            // Toque novo fora da area do jogo nao entra (como antes).
+            if (x<0 || y<0 || x>=kWidth || y>=kHeight) continue;
+            self.activeTouches[key]=[NSValue valueWithCGPoint:converted];
+            self.touchCallback(converted,0);
+        } else if (type==2) {
+            if (!self.activeTouches[key]) continue;
+            self.activeTouches[key]=[NSValue valueWithCGPoint:converted];
+            self.touchCallback(converted,2);
+        } else {
+            // Soltar: usa o ultimo ponto conhecido, igual ao controle
+            // fisico (que solta o toque na coordenada guardada do botao).
+            NSValue *last=self.activeTouches[key];
+            if (!last) continue;
+            [self.activeTouches removeObjectForKey:key];
+            self.touchCallback([last CGPointValue],1);
+        }
+    }
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [self forwardTouches:touches type:0];
@@ -752,23 +778,6 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     [self presentNativeScreen:screen from:_controller];
 }
 
-- (void)openSettingsScreenFrom:(UIViewController *)from {
-    DestiniaSettingsScreen *screen=[DestiniaSettingsScreen new];
-    screen.metricsVisible=_showMetrics.load();
-    __weak AppDelegate *weakSelf=self;
-    __weak DestiniaSettingsScreen *weakScreen=screen;
-    screen.metricsVisibleChanged=^(BOOL visible){
-        AppDelegate *owner=weakSelf;
-        if (owner) [owner setMetricsVisible:visible];
-    };
-    screen.closeHandler=^{
-        AppDelegate *owner=weakSelf;
-        DestiniaSettingsScreen *s=weakScreen;
-        if (owner && s) [owner closeNativeScreen:s];
-    };
-    [self presentNativeScreen:screen from:from];
-}
-
 - (void)openPerformanceScreenFrom:(UIViewController *)from {
     DestiniaPerformanceScreen *screen=[DestiniaPerformanceScreen new];
     __weak AppDelegate *weakSelf=self;
@@ -784,6 +793,23 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     screen.closeHandler=^{
         AppDelegate *owner=weakSelf;
         DestiniaPerformanceScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
+}
+
+- (void)openSettingsScreenFrom:(UIViewController *)from {
+    DestiniaSettingsScreen *screen=[DestiniaSettingsScreen new];
+    screen.metricsVisible=_showMetrics.load();
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaSettingsScreen *weakScreen=screen;
+    screen.metricsVisibleChanged=^(BOOL visible){
+        AppDelegate *owner=weakSelf;
+        if (owner) [owner setMetricsVisible:visible];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaSettingsScreen *s=weakScreen;
         if (owner && s) [owner closeNativeScreen:s];
     };
     [self presentNativeScreen:screen from:from];
