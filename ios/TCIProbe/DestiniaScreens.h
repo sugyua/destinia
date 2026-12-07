@@ -47,4 +47,14 @@
 - (instancetype)initWithTelemetry:(DestiniaCloudTelemetry *)telemetry NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
+// Aberto pela tela; o app apresenta a tela pedida por cima desta.
+@property (nonatomic,copy,nullable) void (^openReport)(void);
+@end
+
+// Tela (b): relatorio de desempenho — os mesmos numeros do relatorio
+// exportado (FPS, arm_avg/arm_peak, travamentos, termico, RAM).
+// O texto vem de snapshotProvider, chamado na tela principal ~1x/s.
+@interface DestiniaPerformanceScreen : DestiniaScreenBase
+@property (nonatomic,copy,nullable) NSString * _Nullable (^snapshotProvider)(void);
+@property (nonatomic,copy,nullable) void (^exportReport)(UIButton *sender);
 @end

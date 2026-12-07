@@ -313,6 +313,9 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     // Fase 5: quantas telas nativas estao abertas (0 = jogo rodando). Enquanto
     // for > 0 o jogo fica pausado, igual a quando o app vai para o fundo.
     std::atomic<int> _nativeScreensOpen;
+    // Fase 5: ultimo resumo de desempenho (fila principal), para a tela de
+    // relatorio. Sao os mesmos numeros do relatorio exportado.
+    NSString *_lastPerfSummary;
 }
 
 - (void)showStatus:(NSString *)status {
@@ -531,6 +534,39 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             self->_controller.cloudLabel.text=[self->_cloudTelemetry shortCloudStatus];
         });
         [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
+        // Fase 5: resumo para a tela de relatorio — os mesmos numeros do
+        // relatorio exportado (SAMPLE + resumo da telemetria profunda).
+        // Montado na fila principal, que e onde UIDevice pode ser lido.
+        {
+            const double summaryFps=fps, summaryUiFps=uiFPS, summaryAvgArm=avgArm,
+                summaryPeakArm=_peakArmMs, summaryAvgPrep=avgPrep,
+                summaryAvgFrame=avgFrame, summaryPeakFrame=peakFrame;
+            const uint64_t summarySlow=slowFrames;
+            const uint64_t summaryDrops=_presentationDrops.load(std::memory_order_relaxed);
+            const double summaryUiDelay=_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0;
+            NSString *deepText=[NSString stringWithUTF8String:_deepTelemetry.summaryText().c_str()];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self->_lastPerfSummary=[NSString stringWithFormat:
+                    @"FPS %.1f (tela %.1f)\n"
+                    @"ARM32 medio %.1f ms | pico %.1f ms\n"
+                    @"Preparo %.2f ms\n"
+                    @"Quadro medio %.1f ms | pico %.1f ms\n"
+                    @"Lentos (>70 ms): %llu\n"
+                    @"Termico: %@\n"
+                    @"RAM: %.1f MiB\n"
+                    @"Bateria: %.0f%%\n"
+                    @"Quedas de apresentacao: %llu | atraso UI %.2f ms\n"
+                    @"\n%@",
+                    summaryFps,summaryUiFps,summaryAvgArm,summaryPeakArm,summaryAvgPrep,
+                    summaryAvgFrame,summaryPeakFrame,
+                    (unsigned long long)summarySlow,
+                    DestiniaThermalName(NSProcessInfo.processInfo.thermalState),
+                    DestiniaResidentMemoryMiB(),
+                    UIDevice.currentDevice.batteryLevel*100.0f,
+                    (unsigned long long)summaryDrops,summaryUiDelay,
+                    deepText];
+            });
+        }
 #if DESTINIA_DIAGNOSTIC_HUD
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_controller.debugHUD refreshFPS:fps
@@ -581,6 +617,49 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     [self armTimerNs:static_cast<uint64_t>(wait.count())];
 }
 
+- (void)exportReportFromView:(UIView *)sourceView {
+    // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
+    std::string text="Destinia iOS 0.5.7 build 35 - cloud telemetry\n"
+        "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
+        "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
+    if (_checkpointSymbols) {
+        text += [_checkpointSymbols UTF8String];
+    }
+    NSString *environment=[NSString stringWithFormat:
+        @"ENV_EXPORT uptime_s=%.1f battery_pct=%.1f thermal=%ld ram_mib=%.1f ui_drops=%llu ui_last_delay_ms=%.2f\n",
+        NSProcessInfo.processInfo.systemUptime,
+        UIDevice.currentDevice.batteryLevel*100.0f,
+        (long)NSProcessInfo.processInfo.thermalState,
+        DestiniaResidentMemoryMiB(),
+        (unsigned long long)_presentationDrops.load(std::memory_order_relaxed),
+        _lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0];
+    text += [environment UTF8String];
+    text+=_diagnosticLog.text();
+    text+="\n";
+    text+=_deepTelemetry.reportText();
+    const auto stall=_stallWatchdog.snapshot();
+    if (stall.active) {
+        NSString *live=[NSString stringWithFormat:
+            @"WATCHDOG_EXPORT frame=%u active_ms=%.1f phase=%u previous_guest_delay_ms=%u last_guest_entry_pc=0x%08x\n",
+            stall.frame,stall.elapsedMs,static_cast<unsigned>(stall.phase),
+            stall.previousGuestDelayMs,stall.lastGuestFunctionEntryPc];
+        text += [live UTF8String];
+    }
+    NSData *data=[NSData dataWithBytes:text.data() length:text.size()];
+    NSString *filename=[NSString stringWithFormat:@"Destinia-diagnostico-%@.txt",NSUUID.UUID.UUIDString];
+    NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:filename]];
+    NSError *writeError=nil;
+    if (![data writeToURL:url options:NSDataWritingAtomic error:&writeError]) {
+        [self showStatus:@"Nao foi possivel criar o relatorio."];
+        return;
+    }
+    UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    UIView *source=sourceView ?: _controller.reportButton;
+    sheet.popoverPresentationController.sourceView=source;
+    sheet.popoverPresentationController.sourceRect=source.bounds;
+    [_controller presentViewController:sheet animated:YES completion:nil];
+}
+
 - (void)presentNativeScreen:(UIViewController *)screen from:(UIViewController *)from {
     _nativeScreensOpen.fetch_add(1);
     screen.modalPresentationStyle=UIModalPresentationFullScreen;
@@ -620,12 +699,37 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     DestiniaTelemetryScreen *screen=[[DestiniaTelemetryScreen alloc] initWithTelemetry:_cloudTelemetry];
     __weak AppDelegate *weakSelf=self;
     __weak DestiniaTelemetryScreen *weakScreen=screen;
+    screen.openReport=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaTelemetryScreen *from=weakScreen;
+        if (owner && from) [owner openPerformanceScreenFrom:from];
+    };
     screen.closeHandler=^{
         AppDelegate *owner=weakSelf;
         DestiniaTelemetryScreen *s=weakScreen;
         if (owner && s) [owner closeNativeScreen:s];
     };
     [self presentNativeScreen:screen from:_controller];
+}
+
+- (void)openPerformanceScreenFrom:(UIViewController *)from {
+    DestiniaPerformanceScreen *screen=[DestiniaPerformanceScreen new];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaPerformanceScreen *weakScreen=screen;
+    screen.snapshotProvider=^NSString *{
+        AppDelegate *owner=weakSelf;
+        return owner ? owner->_lastPerfSummary : nil;
+    };
+    screen.exportReport=^(UIButton *sender){
+        AppDelegate *owner=weakSelf;
+        if (owner) [owner exportReportFromView:sender];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaPerformanceScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
 }
 
 - (BOOL)application:(UIApplication *)application
@@ -635,6 +739,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _cloudTelemetry=[[DestiniaCloudTelemetry alloc] init];
     _framePresentationPending.store(false);
     _nativeScreensOpen.store(0);
+    _lastPerfSummary=nil;
     _presentationDrops.store(0);
     _presentedFrames.store(0,std::memory_order_relaxed);
     _lastPresentedCount=0;
@@ -684,47 +789,9 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _controller.reportCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
-        // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
-        {
-            std::string text="Destinia iOS 0.5.7 build 35 - cloud telemetry\n"
-                "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
-                "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
-            if (owner->_checkpointSymbols) {
-                text += [owner->_checkpointSymbols UTF8String];
-            }
-            NSString *environment=[NSString stringWithFormat:
-                @"ENV_EXPORT uptime_s=%.1f battery_pct=%.1f thermal=%ld ram_mib=%.1f ui_drops=%llu ui_last_delay_ms=%.2f\n",
-                NSProcessInfo.processInfo.systemUptime,
-                UIDevice.currentDevice.batteryLevel*100.0f,
-                (long)NSProcessInfo.processInfo.thermalState,
-                DestiniaResidentMemoryMiB(),
-                (unsigned long long)owner->_presentationDrops.load(std::memory_order_relaxed),
-                owner->_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0];
-            text += [environment UTF8String];
-            text+=owner->_diagnosticLog.text();
-            text+="\n";
-            text+=owner->_deepTelemetry.reportText();
-            const auto stall=owner->_stallWatchdog.snapshot();
-            if (stall.active) {
-                NSString *live=[NSString stringWithFormat:
-                    @"WATCHDOG_EXPORT frame=%u active_ms=%.1f phase=%u previous_guest_delay_ms=%u last_guest_entry_pc=0x%08x\n",
-                    stall.frame,stall.elapsedMs,static_cast<unsigned>(stall.phase),
-                    stall.previousGuestDelayMs,stall.lastGuestFunctionEntryPc];
-                text += [live UTF8String];
-            }
-            NSData *data=[NSData dataWithBytes:text.data() length:text.size()];
-            NSString *filename=[NSString stringWithFormat:@"Destinia-diagnostico-%@.txt",NSUUID.UUID.UUIDString];
-            NSURL *url=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:filename]];
-            NSError *writeError=nil;
-            if (![data writeToURL:url options:NSDataWritingAtomic error:&writeError]) {
-                [owner showStatus:@"Nao foi possivel criar o relatorio."];
-                return;
-            }
-            UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-            sheet.popoverPresentationController.sourceView=owner->_controller.reportButton;
-            sheet.popoverPresentationController.sourceRect=owner->_controller.reportButton.bounds;
-            [owner->_controller presentViewController:sheet animated:YES completion:nil];
-        }
+        // Fase 5: RELATORIO abre a tela de relatorio; a exportacao continua
+        // dentro dela, com o mesmo texto de antes.
+        [owner openPerformanceScreenFrom:owner->_controller];
     };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;

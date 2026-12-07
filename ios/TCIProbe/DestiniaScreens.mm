@@ -157,6 +157,7 @@
     [self addButtonWithTitle:@"Escanear QR Code" action:@selector(scanTapped)];
     [self addButtonWithTitle:@"Colar configuracao JSON" action:@selector(pasteTapped)];
     [self addDestructiveButtonWithTitle:@"Desativar envio" action:@selector(disableTapped)];
+    [self addButtonWithTitle:@"Relatorio de desempenho" action:@selector(reportTapped)];
     [self addCloseButton];
     UITapGestureRecognizer *dismissKeyboard =
         [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)];
@@ -253,6 +254,47 @@
 - (void)disableTapped {
     [_telemetry disableSending];
     [self showTestResult:YES message:@"Envio desativado."];
+}
+
+- (void)reportTapped { if (self.openReport) self.openReport(); }
+
+@end
+
+#pragma mark - Tela (b): relatorio de desempenho
+
+@implementation DestiniaPerformanceScreen {
+    UILabel *_textLabel;
+    NSTimer *_timer;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self setupScreenWithTitle:@"Relatorio de desempenho"];
+    _textLabel = [self addLabelWithText:@"Coletando dados..."
+                                   font:[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium]];
+    [self addButtonWithTitle:@"Exportar relatorio" action:@selector(exportTapped:)];
+    [self addCloseButton];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refresh];
+    _timer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(refresh) userInfo:nil repeats:YES];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [_timer invalidate];
+    _timer = nil;
+}
+
+- (void)refresh {
+    NSString *snapshot = self.snapshotProvider ? self.snapshotProvider() : nil;
+    _textLabel.text = snapshot.length ? snapshot : @"Coletando dados...";
+}
+
+- (void)exportTapped:(UIButton *)sender {
+    if (self.exportReport) self.exportReport(sender);
 }
 
 @end
