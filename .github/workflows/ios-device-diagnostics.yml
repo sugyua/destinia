@@ -1,10 +1,23 @@
-# FASE 1 — BUILD 36 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
+# FASES 2-5 INTEGRADAS — BUILD 37 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
 # Colar pelo navegador do Marcio em: sugyua/destinia, ramo ios/oficial,
 # arquivo .github/workflows/ios-device-diagnostics.yml (substituir o conteudo).
-# Base: copia exata do workflow do build 35 que rodou verde (run 47752529658),
-# com 3 mudancas: checkout ios/b35-fase0 -> ios/oficial, versao 0.5.7.35 -> 0.5.7.36,
-# CFBundleVersion 35 -> 36. Nao usar o rascunho local ios-device-diagnostics-b35.yml:
-# ele tem o nome antigo deep_telemetry_test.cpp (underscore), que quebrou o 1o build 35.
+# Base: workflow do build 36 que rodou verde (run 47769985333), com estas mudancas:
+# - versao 0.5.7.36 -> 0.5.7.37, CFBundleVersion 36 -> 37
+# - IPA: compilar DestiniaSound.mm (Fase 2), DestiniaSafeSave.cpp (Fase 3),
+#   DestiniaScreens.mm (Fase 5); copiar game/res/raw (sons, Fase 2)
+# - CI: rodar os testes novos destinia_sound_test, destinia_safe_save_test,
+#   destinia_screens_test, destinia_screenfx_test e destinia_single_mode_test
+# - IPA: flag -DDESTINIA_NATIVE_SINGLE_MODE=1 (Fase 7, f7-workflow-diff.md)
+#   — o workflow preparado durante a noite NÃO tinha essa flag; acrescentada
+#   em 07/12/2026 ~05:40 antes de colar (sem ela o hook do Single Mode nem
+#   instala e o erro 15 volta).
+# - Teste do loader ARM32 (probe_host_test): compila com -DDESTINIA_NATIVE_SOUND=0
+#   e -DDESTINIA_NATIVE_SAFE_SAVE=0 porque DestiniaSound.mm usa AVAudioSession
+#   e UIKit (só iOS, não compila no macOS) e o teste valida o loader, não os
+#   gerenciadores — cada gerenciador tem seu próprio teste unitário acima e vai
+#   compilado no IPA. Fase 4 não acrescenta arquivo ao IPA (screenfx é header-only
+#   e os hooks ficam DESLIGADOS por padrão até a prova por imagem no CI).
+# Checkout continua ios/oficial.
 name: iOS Device Diagnostics
 
 on:
@@ -290,6 +303,8 @@ jobs:
           set -eux
 
           clang++ -std=c++17 -O2 \
+            -DDESTINIA_NATIVE_SOUND=0 \
+            -DDESTINIA_NATIVE_SAFE_SAVE=0 \
             -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
             ios/TCIProbe/probe_host_test.cpp \
             ios/TCIProbe/elf_probe.cpp \
@@ -314,6 +329,16 @@ jobs:
           /tmp/stall-watchdog-test
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/deep-telemetry-test.cpp -o /tmp/deep-telemetry-test
           /tmp/deep-telemetry-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_sound_test.cpp -o /tmp/destinia-sound-test
+          /tmp/destinia-sound-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_safe_save_test.cpp -o /tmp/destinia-safe-save-test
+          /tmp/destinia-safe-save-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_screens_test.cpp -o /tmp/destinia-screens-test
+          /tmp/destinia-screens-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_screenfx_test.cpp -o /tmp/destinia-screenfx-test
+          /tmp/destinia-screenfx-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_single_mode_test.cpp -o /tmp/destinia-single-mode-test
+          /tmp/destinia-single-mode-test
       - name: Build TCIProbe IPA
         run: |
           set -eux
@@ -326,6 +351,7 @@ jobs:
           cp game/lib/armeabi/libdestinia_jni.so "$APP/libdestinia_jni.so"
           cp /tmp/destinia-game-source.json "$APP/GameSource.json"
           cp -R game/assets "$APP/assets"
+          cp -R game/res/raw "$APP/res/raw"
           cp ios/AppIcons/*.png "$APP/"
 
           xcrun --sdk iphoneos clang++ \
@@ -341,11 +367,15 @@ jobs:
             -DDESTINIA_NATIVE_PXLMULTIPLY=1 \
             -DDESTINIA_NATIVE_SCREEN=1 \
             -DDESTINIA_STALL_DIAGNOSTICS=1 \
+            -DDESTINIA_NATIVE_SINGLE_MODE=1 \
             -std=c++17 \
             -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
             ios/TCIProbe/main.mm \
             ios/TCIProbe/elf_probe.cpp \
             ios/TCIProbe/arm_import_runtime.cpp \
+            ios/TCIProbe/DestiniaSound.mm \
+            ios/TCIProbe/DestiniaSafeSave.cpp \
+            ios/TCIProbe/DestiniaScreens.mm \
             /tmp/unicorn-tci-ios-build/libunicorn-static.a \
             /tmp/unicorn-tci-ios-build/libarm-softmmu.a \
             /tmp/unicorn-tci-ios-build/libunicorn-common.a \
@@ -373,9 +403,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.36</string>
+            <string>0.5.7.37</string>
             <key>CFBundleVersion</key>
-            <string>36</string>
+            <string>37</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
