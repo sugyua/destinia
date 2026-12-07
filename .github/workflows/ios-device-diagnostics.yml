@@ -1,8 +1,18 @@
-# COMBATE DESLIGADO — BUILD 42 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
+# COMBATE DESLIGADO — BUILD 43 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
 # Colar pelo navegador do Marcio em: sugyua/destinia, ramo ios/oficial,
 # arquivo .github/workflows/ios-device-diagnostics.yml (substituir o conteudo).
-# Base: workflow do build 41 que rodou verde (run 47891150759), com estas mudancas:
-# - versao 0.5.7.41 -> 0.5.7.42, CFBundleVersion 41 -> 42
+# Base: workflow do build 42 que rodou verde (run 47908485703), com estas mudancas:
+# - versao 0.5.7.42 -> 0.5.7.43, CFBundleVersion 42 -> 43
+# - SOM: os 27 efeitos eram .ogg e o AVAudioPlayer nao decodifica OGG
+#   (mudos desde o build 37). O workflow converte eff*.ogg para .m4a
+#   (AAC 96k) num diretorio de staging antes de montar o IPA; o mapa
+#   em DestiniaSound.h aponta para .m4a. Os .ogg originais do repo nao
+#   sao apagados; bg*.mp3 entram intactos.
+# - LOG DE CRASH NA TELA (pedido do Marcio): 3 arquivos novos em
+#   ios/TCIProbe/ (DestiniaCrashLog.h/.cpp/.mm) + patch de 12 passos no
+#   main.mm. O .cpp vai no teste de host e no IPA; o .mm so no IPA
+#   (UIKit so existe no iOS). O crash NAO vai para a telemetria: o
+#   servidor so tem as abas Amostras/Travamentos.
 # - O hook do combate nativo esta DESLIGADO neste build: a linha
 #   -DDESTINIA_NATIVE_COMBAT=1 foi REMOVIDA do clang++ do IPA. O build 40
 #   crashou no primeiro hit e o build 41 crashou de novo no primeiro golpe
@@ -346,6 +356,32 @@ jobs:
           /tmp/destinia-single-mode-test
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_combat_test.cpp ios/TCIProbe/destinia_combat.cpp -o /tmp/destinia-combat-test
           /tmp/destinia-combat-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_crashlog_test.cpp ios/TCIProbe/DestiniaCrashLog.cpp -o /tmp/destinia-crashlog-test
+          /tmp/destinia-crashlog-test
+      - name: Convert sound effects OGG to M4A (AVAudioPlayer cannot decode OGG)
+        run: |
+          set -eux
+          # ffmpeg NAO vem pre-instalado na imagem macos-15 do GitHub Actions
+          # (conferido no README oficial da imagem actions/runner-images em
+          # 2026-12-07: nao ha 'ffmpeg' na lista de software instalado).
+          # Homebrew vem pre-instalado, entao o caminho confiavel e instalar
+          # o ffmpeg por ele (bottle, ~1-2 min). afconvert nao serve: o Core
+          # Audio do macOS tambem nao decodifica OGG Vorbis.
+          command -v ffmpeg || brew install ffmpeg
+          ffmpeg -version | head -1
+          STAGE="/tmp/destinia-raw-m4a"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -R game/res/raw/. "$STAGE/"
+          for f in "$STAGE"/eff*.ogg; do
+            ffmpeg -y -v error -i "$f" -c:a aac -b:a 96k "${f%.ogg}.m4a"
+            rm "$f"
+          done
+          test "$(find "$STAGE" -maxdepth 1 -name 'eff*.m4a' | wc -l)" -eq 27
+          test "$(find "$STAGE" -maxdepth 1 -name '*.ogg' | wc -l)" -eq 0
+          test "$(find "$STAGE" -maxdepth 1 -name 'bg*.mp3' | wc -l)" -eq 8
+          du -sh "$STAGE"
+
       - name: Build TCIProbe IPA
         run: |
           set -eux
@@ -358,7 +394,12 @@ jobs:
           cp game/lib/armeabi/libdestinia_jni.so "$APP/libdestinia_jni.so"
           cp /tmp/destinia-game-source.json "$APP/GameSource.json"
           cp -R game/assets "$APP/assets"
-          cp -R game/res/raw "$APP/res/raw"
+          # Sons: entram os .m4a convertidos no passo anterior + bg*.mp3.
+          # Os .ogg originais do repo ficam fora do IPA.
+          cp -R /tmp/destinia-raw-m4a "$APP/res/raw"
+          test "$(find "$APP/res/raw" -maxdepth 1 -name 'eff*.m4a' | wc -l)" -eq 27
+          test "$(find "$APP/res/raw" -maxdepth 1 -name '*.ogg' | wc -l)" -eq 0
+          test "$(find "$APP/res/raw" -maxdepth 1 -name 'bg*.mp3' | wc -l)" -eq 8
           cp ios/AppIcons/*.png "$APP/"
 
           xcrun --sdk iphoneos clang++ \
@@ -386,6 +427,8 @@ jobs:
             ios/TCIProbe/DestiniaSafeSave.cpp \
             ios/TCIProbe/DestiniaScreens.mm \
             ios/TCIProbe/DestiniaCloudTelemetry.mm \
+            ios/TCIProbe/DestiniaCrashLog.cpp \
+            ios/TCIProbe/DestiniaCrashLog.mm \
             /tmp/unicorn-tci-ios-build/libunicorn-static.a \
             /tmp/unicorn-tci-ios-build/libarm-softmmu.a \
             /tmp/unicorn-tci-ios-build/libunicorn-common.a \
@@ -413,9 +456,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.42</string>
+            <string>0.5.7.43</string>
             <key>CFBundleVersion</key>
-            <string>42</string>
+            <string>43</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
