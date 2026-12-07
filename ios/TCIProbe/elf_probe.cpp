@@ -692,8 +692,7 @@ extern "C" int destinia_game_open(
 
 // Snapshot the symbol-to-address map from the already loaded ELF. This does not
 // touch Unicorn and is called on the game queue once after initialization.
-extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity) {
-    if (!out || !capacity || !activeGame) return 0;
+extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity) {    if (!out || !capacity || !activeGame) return 0;
     const std::set<std::string> watched={
         "Grp_drawClipWImageP","Grp_drawSimpleClipWImageP",
         "Grp_drawWPNImage2","_drawMiniMap","Grp_fillRect",
@@ -711,6 +710,27 @@ extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity) {
     }
     if (map.empty() || map.size()>=capacity) return 0;
     std::memcpy(out,map.c_str(),map.size()+1);
+    return 1;
+}
+
+// Save seguro (Fase 3): resumo de uma linha para o relatorio de
+// diagnostico. Nao toca no Unicorn.
+extern "C" int destinia_game_safe_save_status(char *out,size_t capacity) {
+    if (!out || !capacity || !activeGame) return 0;
+    const std::string status=activeGame->runtime->safeSaveStatus();
+    if (status.empty() || status.size()>=capacity) return 0;
+    std::memcpy(out,status.c_str(),status.size()+1);
+    return 1;
+}
+
+// Proximo evento pendente do save seguro (restauracao/aviso). Devolve
+// 1 e o texto quando ha evento; 0 quando nao ha.
+extern "C" int destinia_game_safe_save_event(char *out,size_t capacity) {
+    if (!out || !capacity || !activeGame) return 0;
+    std::string event;
+    if (!activeGame->runtime->safeSaveTakePendingEvent(event)) return 0;
+    if (event.empty() || event.size()>=capacity) return 0;
+    std::memcpy(out,event.c_str(),event.size()+1);
     return 1;
 }
 
