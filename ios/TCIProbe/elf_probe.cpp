@@ -268,6 +268,49 @@ static int destinia_probe_impl(
                         "Falha no native drawAlpScreen16: "+runtimeError);
                 }
             }
+#if defined(DESTINIA_NATIVE_SCREENFX)
+            // Fase 4: efeitos de tela nativos (bright/dark/gray/blur).
+            // DESLIGADO no build do iPhone ate o teste de hash de
+            // quadros no CI provar igualdade pixel a pixel; o workflow
+            // do dispositivo ainda NAO define DESTINIA_NATIVE_SCREENFX.
+            const bool nativeBrightScreenEnabled=true;
+            const bool nativeDarkScreenEnabled=true;
+            const bool nativeGrayScreenEnabled=true;
+            const bool nativeBlurScreenEnabled=true;
+#else
+            const bool nativeBrightScreenEnabled=
+                std::getenv("DESTINIA_FAST_BRIGHT")!=nullptr;
+            const bool nativeDarkScreenEnabled=
+                std::getenv("DESTINIA_FAST_DARK")!=nullptr;
+            const bool nativeGrayScreenEnabled=
+                std::getenv("DESTINIA_FAST_GRAY")!=nullptr;
+            const bool nativeBlurScreenEnabled=
+                std::getenv("DESTINIA_FAST_BLUR")!=nullptr;
+#endif
+            if (nativeBrightScreenEnabled &&
+                !runtime->enableNativeBrightScreen(
+                    static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error(
+                    "Falha no brightScreen nativo: "+runtimeError);
+            }
+            if (nativeDarkScreenEnabled &&
+                !runtime->enableNativeDarkScreen(
+                    static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error(
+                    "Falha no darkScreen nativo: "+runtimeError);
+            }
+            if (nativeGrayScreenEnabled &&
+                !runtime->enableNativeGrayScreen(
+                    static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error(
+                    "Falha no grayScreen nativo: "+runtimeError);
+            }
+            if (nativeBlurScreenEnabled &&
+                !runtime->enableNativeBlurScreen(
+                    static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error(
+                    "Falha no blurScreen nativo: "+runtimeError);
+            }
             if (nativeSimpleClipEnabled &&
                 !runtime->enableNativeSimpleClipRow(
                     static_cast<uint32_t>(base),runtimeError)) {
@@ -564,6 +607,26 @@ static int destinia_probe_impl(
                 // The app's first four bootstrap frames may contain no
                 // Dodge16 pixels. Presence is enforced in the 420-frame
                 // test, not at startup, to avoid false initialization failures.
+            }
+            if (nativeBrightScreenEnabled) {
+                std::fprintf(stderr,"ARM32_NATIVE_BRIGHTSCREEN calls=%llu\n",
+                    static_cast<unsigned long long>(
+                        runtime->nativeBrightScreenCalls()));
+            }
+            if (nativeDarkScreenEnabled) {
+                std::fprintf(stderr,"ARM32_NATIVE_DARKSCREEN calls=%llu\n",
+                    static_cast<unsigned long long>(
+                        runtime->nativeDarkScreenCalls()));
+            }
+            if (nativeGrayScreenEnabled) {
+                std::fprintf(stderr,"ARM32_NATIVE_GRAYSCREEN calls=%llu\n",
+                    static_cast<unsigned long long>(
+                        runtime->nativeGrayScreenCalls()));
+            }
+            if (nativeBlurScreenEnabled) {
+                std::fprintf(stderr,"ARM32_NATIVE_BLURSCREEN calls=%llu\n",
+                    static_cast<unsigned long long>(
+                        runtime->nativeBlurScreenCalls()));
             }
             if (std::getenv("DESTINIA_DIRECT_HEAP")) {
                 const auto counts=runtime->directAccessCounts();
