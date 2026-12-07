@@ -1,8 +1,11 @@
-# FASE 6 INTEGRADA (HOOK DESLIGADO) — BUILD 38 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
+# FASE 6 INTEGRADA (HOOK DESLIGADO) — BUILD 39 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
 # Colar pelo navegador do Marcio em: sugyua/destinia, ramo ios/oficial,
 # arquivo .github/workflows/ios-device-diagnostics.yml (substituir o conteudo).
-# Base: workflow do build 37 que rodou verde (run 47793048807), com estas mudancas:
-# - versao 0.5.7.37 -> 0.5.7.38, CFBundleVersion 37 -> 38
+# Base: workflow do build 38 que rodou verde (run 47804423342), com estas mudancas:
+# - versao 0.5.7.38 -> 0.5.7.39, CFBundleVersion 38 -> 39
+# - Correcao do crash do som ao abrir (DestiniaSound.mm): setSoundsRoot
+#   capturava referencia de temporario; SoundFileURL com guarda contra nil.
+#   Nenhum arquivo novo; o resto e identico ao build 38.
 # - IPA e probe_host_test: compilar destinia_combat.cpp e
 #   destinia_combat_hook.cpp (Fase 6, f6-workflow-diff.md)
 # - CI: rodar o teste novo destinia_combat_test (71 vetores embutidos)
@@ -221,7 +224,7 @@ jobs:
             -o /tmp/uc_tci_smoke
 
           /tmp/uc_tci_smoke
-          
+
       - name: Link Unicorn TCI into iOS ARM64 executable
         run: |
           set -eux
@@ -409,9 +412,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.38</string>
+            <string>0.5.7.39</string>
             <key>CFBundleVersion</key>
-            <string>38</string>
+            <string>39</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
