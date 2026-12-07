@@ -1,17 +1,14 @@
-# FASE 6 INTEGRADA (HOOK DESLIGADO) — BUILD 39 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
+# FASE 6 LIGADA — BUILD 40 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
 # Colar pelo navegador do Marcio em: sugyua/destinia, ramo ios/oficial,
 # arquivo .github/workflows/ios-device-diagnostics.yml (substituir o conteudo).
-# Base: workflow do build 38 que rodou verde (run 47804423342), com estas mudancas:
-# - versao 0.5.7.38 -> 0.5.7.39, CFBundleVersion 38 -> 39
-# - Correcao do crash do som ao abrir (DestiniaSound.mm): setSoundsRoot
-#   capturava referencia de temporario; SoundFileURL com guarda contra nil.
-#   Nenhum arquivo novo; o resto e identico ao build 38.
-# - IPA e probe_host_test: compilar destinia_combat.cpp e
-#   destinia_combat_hook.cpp (Fase 6, f6-workflow-diff.md)
-# - CI: rodar o teste novo destinia_combat_test (71 vetores embutidos)
-# - NAO definir -DDESTINIA_NATIVE_COMBAT=1: o hook do combate fica
-#   DESLIGADO neste build (só liga depois do teste no iPhone provar
-#   igualdade de dano/critico com o original).
+# Base: workflow do build 39 que rodou verde (run 47854153061), com estas mudancas:
+# - versao 0.5.7.39 -> 0.5.7.40, CFBundleVersion 39 -> 40
+# - LIGA o hook do combate nativo: -DDESTINIA_NATIVE_COMBAT=1 no clang++ do IPA.
+#   O combate nativo (Fase 6) passa a rodar no iPhone; o resto continua igual
+#   ao build 39 (som corrigido, save seguro, telas nativas, Multi desligado).
+# - O teste do build 39 foi curto (~2 min, 51 amostras): FPS mediano 12,18,
+#   mas a pior trava subiu para 5,5 s. O build 40 mede se o combate nativo
+#   baixa o arm_peak. Antes de testar: copia do save verdadeiro.
 # - IPA: flag -DDESTINIA_NATIVE_SINGLE_MODE=1 mantida (Fase 7).
 # - Teste do loader ARM32 (probe_host_test): compila com -DDESTINIA_NATIVE_SOUND=0
 #   e -DDESTINIA_NATIVE_SAFE_SAVE=0 porque DestiniaSound.mm usa AVAudioSession
@@ -374,6 +371,7 @@ jobs:
             -DDESTINIA_NATIVE_SCREEN=1 \
             -DDESTINIA_STALL_DIAGNOSTICS=1 \
             -DDESTINIA_NATIVE_SINGLE_MODE=1 \
+            -DDESTINIA_NATIVE_COMBAT=1 \
             -std=c++17 \
             -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
             ios/TCIProbe/main.mm \
@@ -412,9 +410,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.39</string>
+            <string>0.5.7.40</string>
             <key>CFBundleVersion</key>
-            <string>39</string>
+            <string>40</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
