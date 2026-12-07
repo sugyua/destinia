@@ -711,7 +711,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 
 - (void)exportReportFromView:(UIView *)sourceView {
     // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
-    std::string text="Destinia iOS 0.5.7 build 41 - cloud telemetry\n"
+    std::string text="Destinia iOS 0.5.7 build 42 - cloud telemetry\n"
         "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
         "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
     if (_checkpointSymbols) {
