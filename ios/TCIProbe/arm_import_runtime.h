@@ -2,12 +2,24 @@
 #include <unicorn/unicorn.h>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <array>
 #include <utility>
 #include <vector>
 #include <vector>
 #include <string>
+
+// Save seguro nativo (Fase 3): sem ele, fopen/fwrite vao direto para
+// o arquivo vivo. Com ele (padrao), o runtime desvia escritas de
+// msave.dat / saveN.dat para o gerenciador. Compilar com
+// DESTINIA_NATIVE_SAFE_SAVE=0 volta ao comportamento antigo.
+#ifndef DESTINIA_NATIVE_SAFE_SAVE
+#define DESTINIA_NATIVE_SAFE_SAVE 1
+#endif
+#if DESTINIA_NATIVE_SAFE_SAVE
+#include "DestiniaSafeSave.h"
+#endif
 
 // Ponte minima entre a ABI ARM32 Android e a memoria isolada do Unicorn.
 // Nenhum ponteiro ARM32 e convertido diretamente para ponteiro nativo.
@@ -44,6 +56,11 @@ public:
     unsigned implementedCount() const;
     const std::map<uint32_t,uint64_t> &profiledBlocks() const;
     void requestGameplayProfile() { profileNextFrame_ = true; }
+    // Save seguro (Fase 3): resumo de uma linha e proximo evento
+    // pendente (restauracao/aviso). Sem o gerenciador, devolvem texto
+    // de desligado / false.
+    std::string safeSaveStatus() const;
+    bool safeSaveTakePendingEvent(std::string &event);
     std::pair<uint64_t,uint64_t> directAccessCounts() const;
     uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
     uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
@@ -69,6 +86,9 @@ private:
     bool readCString(uint32_t address, std::string &value);
     bool writeCString(uint32_t address, const std::string &value);
     bool resolvePath(const std::string &guest, std::string &path);
+#if DESTINIA_NATIVE_SAFE_SAVE
+    void ensureSafeSaveConfigured();
+#endif
     bool readReg(int reg, uint32_t &value);
     bool writeReg(int reg, uint32_t value);
     bool readBytes(uint32_t address, void *data, size_t bytes);
@@ -130,6 +150,14 @@ private:
     bool portugueseTextEnabled_ = true;
     std::map<std::string, std::vector<uint8_t>> translatedAssetCache_;
     std::map<uint32_t, FILE *> files_;
+    // Save seguro (Fase 3): FILE* de escrita gerenciada -> caminho do
+    // arquivo vivo correspondente. O FILE* aponta para o temporario;
+    // o vivo so e tocado no fclose (publicacao atomica).
+    std::map<FILE *, std::filesystem::path> safeSaveFiles_;
+#if DESTINIA_NATIVE_SAFE_SAVE
+    SafeSaveManager safeSave_;
+#endif
+    bool safeSaveConfigured_ = false;
     std::string lastError_;
     unsigned implemented_ = 0;
 };
