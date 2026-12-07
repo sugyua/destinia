@@ -877,6 +877,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _controller.reportCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
+        if (!DestiniaNativeScreensEnabled()) {
+            // Reserva: exportacao direta, como no build 35.
+            [owner exportReportFromView:owner->_controller.reportButton];
+            return;
+        }
         // Fase 5: RELATORIO abre a tela de relatorio; a exportacao continua
         // dentro dela, com o mesmo texto de antes.
         [owner openPerformanceScreenFrom:owner->_controller];

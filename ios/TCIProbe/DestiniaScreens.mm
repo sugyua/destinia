@@ -334,6 +334,12 @@
     [self addLabelWithText:@"TELA" font:[UIFont boldSystemFontOfSize:14]];
     _metricsSwitch = [self addSwitchRowWithTitle:@"Mostrar metricas na tela (FPS)" initialValue:self.metricsVisible action:@selector(metricsSwitchChanged:)];
     _nativeSwitch = [self addSwitchRowWithTitle:@"Usar telas nativas" initialValue:[self nativeScreensEnabled] action:@selector(nativeSwitchChanged:)];
+#if !DESTINIA_NATIVE_SCREENS
+    // Compilado com as telas desligadas: o interruptor mostra desligado e
+    // nao deixa ligar (a chave de compilacao manda mais que o ajuste).
+    _nativeSwitch.enabled = NO;
+    _nativeSwitch.alpha = 0.5;
+#endif
     [self addLabelWithText:@"Desligado: o botao NUVEM e o gesto escondido voltam a abrir o alerta antigo de telemetria."
                       font:[UIFont systemFontOfSize:13]];
     [self addLabelWithText:@"SOBRE" font:[UIFont boldSystemFontOfSize:14]];
@@ -390,9 +396,13 @@
 }
 
 - (BOOL)nativeScreensEnabled {
+#if !DESTINIA_NATIVE_SCREENS
+    return NO;
+#else
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if (![defaults objectForKey:DESTINIA_SCREENS_NATIVE_KEY]) return YES;
     return [defaults boolForKey:DESTINIA_SCREENS_NATIVE_KEY];
+#endif
 }
 
 - (void)metricsSwitchChanged:(UISwitch *)toggle {
