@@ -1,6 +1,8 @@
 // Teste das partes puras da Fase 5 (sem UIKit, sem iPhone):
+// - modelo de configuracoes (destinia_settings.h)
 // - resumo curto da telemetria (DeepTelemetry::summaryText, deep_telemetry.h)
 // Compilar: g++ -std=c++17 -O2 -Wall -Wextra -Werror destinia_screens_test.cpp -o /tmp/destinia-screens-test && /tmp/destinia-screens-test
+#include "destinia_settings.h"
 #include "deep_telemetry.h"
 #include <cassert>
 #include <cstdio>
@@ -12,6 +14,24 @@ static int failures = 0;
 } while (0)
 
 int main() {
+    // --- Modelo de configuracoes ---
+    destinia::DestiniaSettings s;
+    CHECK(s.musicVolume == 5);
+    CHECK(s.effectsVolume == 5);
+    // Sem a Fase 2 integrada, o som nao esta disponivel: controles desligados.
+    CHECK(s.soundAvailable == false);
+    CHECK(destinia::DestiniaSettings::clampVolume(-3) == 0);
+    CHECK(destinia::DestiniaSettings::clampVolume(0) == 0);
+    CHECK(destinia::DestiniaSettings::clampVolume(3) == 3);
+    CHECK(destinia::DestiniaSettings::clampVolume(5) == 5);
+    CHECK(destinia::DestiniaSettings::clampVolume(99) == 5);
+    CHECK(destinia::DestiniaSettings::kMinVolume == 0);
+    CHECK(destinia::DestiniaSettings::kMaxVolume == 5);
+    // Chaves que a Fase 2 vai ler na integracao (nao podem mudar sem avisar).
+    CHECK(std::string(destinia::kMusicVolumeKey) == "destinia.settings.musicVolume");
+    CHECK(std::string(destinia::kEffectsVolumeKey) == "destinia.settings.effectsVolume");
+    CHECK(std::string(destinia::kNativeScreensKey) == "destinia.screens.native");
+
     // --- Resumo da telemetria ---
     destinia::DeepTelemetry t;
     destinia::DeepFrame f;

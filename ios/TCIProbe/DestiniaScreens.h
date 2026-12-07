@@ -47,8 +47,9 @@
 - (instancetype)initWithTelemetry:(DestiniaCloudTelemetry *)telemetry NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
-// Aberto pela tela; o app apresenta a tela pedida por cima desta.
+// Abertos pela tela; o app apresenta a tela pedida por cima desta.
 @property (nonatomic,copy,nullable) void (^openReport)(void);
+@property (nonatomic,copy,nullable) void (^openSettings)(void);
 @end
 
 // Tela (b): relatorio de desempenho — os mesmos numeros do relatorio
@@ -57,4 +58,13 @@
 @interface DestiniaPerformanceScreen : DestiniaScreenBase
 @property (nonatomic,copy,nullable) NSString * _Nullable (^snapshotProvider)(void);
 @property (nonatomic,copy,nullable) void (^exportReport)(UIButton *sender);
+@end
+
+// Tela (c): configuracoes.
+// Volumes de musica e efeitos (0-5, mesma escala do jogo): ficam DESLIGADOS
+// ate a integracao do som nativo (Fase 2) — nao ha gerenciador de som neste
+// ramo. Os valores mostrados sao os padroes (5/5) que a Fase 2 vai ler.
+@interface DestiniaSettingsScreen : DestiniaScreenBase
+@property (nonatomic,assign) BOOL metricsVisible;
+@property (nonatomic,copy,nullable) void (^metricsVisibleChanged)(BOOL visible);
 @end

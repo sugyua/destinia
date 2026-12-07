@@ -85,9 +85,14 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^metricsCallback)(void);
 @property (nonatomic,copy) void (^profileCallback)(void);
 @property (nonatomic,copy) void (^reportCallback)(void);
+@property (nonatomic,copy) void (^settingsCallback)(void);
 @property (nonatomic,strong) UIButton *metricsButton;
 @property (nonatomic,strong) UIButton *profileButton;
 @property (nonatomic,strong) UIButton *reportButton;
+// Fase 5: abre a tela de ajustes. Entra na mesma fileira de diagnostico
+// (so aparece quando o diagnostico local esta ligado) e tambem e alcancado
+// pela tela de telemetria — nenhum botao novo sempre visivel foi criado.
+@property (nonatomic,strong) UIButton *settingsButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -144,7 +149,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.reportButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.reportButton setTitle:@"RELATORIO" forState:UIControlStateNormal];
     [self.reportButton addTarget:self action:@selector(requestReport) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton]) {
+    self.settingsButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.settingsButton setTitle:@"AJUSTES" forState:UIControlStateNormal];
+    [self.settingsButton addTarget:self action:@selector(requestSettings) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -190,6 +198,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     if (gesture.state==UIGestureRecognizerStateBegan && self.cloudSettingsCallback) self.cloudSettingsCallback();
 }
 - (void)openCloudSettingsButton { if (self.cloudButtonCallback) self.cloudButtonCallback(); }
+- (void)requestSettings { if (self.settingsCallback) self.settingsCallback(); }
 - (void)toggleMetrics { if (self.metricsCallback) self.metricsCallback(); }
 - (void)requestProfile { if (self.profileCallback) self.profileCallback(); }
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
@@ -205,11 +214,23 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     if (!CGRectIsNull(left) && left.size.width>strip.size.width) strip=left;
     self.fpsLabel.hidden=(strip.size.width<32 || strip.size.height<24);
     self.fpsLabel.frame=CGRectMake(strip.origin.x+2,strip.origin.y+6,MAX(0,strip.size.width-4),18);
-    const CGFloat buttonX=CGRectGetMidX(safe)-122;
     const CGFloat buttonY=safe.origin.y+48;
-    self.metricsButton.frame=CGRectMake(buttonX,buttonY,70,40);
-    self.profileButton.frame=CGRectMake(buttonX+76,buttonY,70,40);
-    self.reportButton.frame=CGRectMake(buttonX+152,buttonY,92,40);
+    // Fase 5: a fileira de diagnostico centraliza so os botoes visiveis
+    // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
+    // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
+    {
+        UIButton *rowButtons[4]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton};
+        const CGFloat rowWidths[4]={70,70,92,76};
+        const CGFloat rowGap=6;
+        CGFloat totalWidth=-rowGap;
+        for (int i=0;i<4;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
+        for (int i=0;i<4;++i) {
+            if (rowButtons[i].hidden) continue;
+            rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
+            x+=rowWidths[i]+rowGap;
+        }
+    }
     self.statusLabel.frame=CGRectMake(
         safe.origin.x+10,safe.origin.y+6,
         MAX(100,safe.size.width-20),self.profileExpanded?140:38);
@@ -676,14 +697,28 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 }
 
 // Fase 5: o que o alerta antigo chamava de "Alternar diagnostico local".
-// Mostra/esconde a fileira DADOS/PERFIL/RELATORIO e as metricas.
+// Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
     if (!visible) { _lastProfile=nil; _controller.profileExpanded=NO; }
+}
+
+- (void)setMetricsVisible:(BOOL)visible {
+    _lastProfile=nil;
+    _controller.profileExpanded=NO;
+    _controller.statusLabel.numberOfLines=2;
+    [_controller.view setNeedsLayout];
+    _showMetrics.store(visible);
+    _controller.statusLabel.hidden=!visible;
+#if DESTINIA_DIAGNOSTIC_HUD
+    _controller.debugHUD.hidden=!visible;
+#endif
+    if (visible)
+        _controller.statusLabel.text=@"Medindo FPS e custo ARM32...";
 }
 
 - (void)openTelemetryScreen {
@@ -704,12 +739,34 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         DestiniaTelemetryScreen *from=weakScreen;
         if (owner && from) [owner openPerformanceScreenFrom:from];
     };
+    screen.openSettings=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaTelemetryScreen *from=weakScreen;
+        if (owner && from) [owner openSettingsScreenFrom:from];
+    };
     screen.closeHandler=^{
         AppDelegate *owner=weakSelf;
         DestiniaTelemetryScreen *s=weakScreen;
         if (owner && s) [owner closeNativeScreen:s];
     };
     [self presentNativeScreen:screen from:_controller];
+}
+
+- (void)openSettingsScreenFrom:(UIViewController *)from {
+    DestiniaSettingsScreen *screen=[DestiniaSettingsScreen new];
+    screen.metricsVisible=_showMetrics.load();
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaSettingsScreen *weakScreen=screen;
+    screen.metricsVisibleChanged=^(BOOL visible){
+        AppDelegate *owner=weakSelf;
+        if (owner) [owner setMetricsVisible:visible];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaSettingsScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
 }
 
 - (void)openPerformanceScreenFrom:(UIViewController *)from {
@@ -786,6 +843,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             if (owner->_ready) destinia_game_profile_next();
         });
     };
+    _controller.settingsCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openSettingsScreenFrom:owner->_controller];
+    };
     _controller.reportCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
@@ -796,19 +858,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
-        owner->_lastProfile=nil;
-        owner->_controller.profileExpanded=NO;
-        owner->_controller.statusLabel.numberOfLines=2;
-        [owner->_controller.view setNeedsLayout];
-        const bool enable=!owner->_showMetrics.load();
-        owner->_showMetrics.store(enable);
-        owner->_controller.statusLabel.hidden=!enable;
-#if DESTINIA_DIAGNOSTIC_HUD
-        owner->_controller.debugHUD.hidden=!enable;
-#endif
-        if (enable)
-            owner->_controller.statusLabel.text=
-                @"Medindo FPS e custo ARM32...";
+        [owner setMetricsVisible:!owner->_showMetrics.load()];
     };
     auto sendTouchAction = ^(CGPoint point, int type) {
         AppDelegate *owner = weakSelf;

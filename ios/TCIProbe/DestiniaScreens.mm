@@ -158,6 +158,7 @@
     [self addButtonWithTitle:@"Colar configuracao JSON" action:@selector(pasteTapped)];
     [self addDestructiveButtonWithTitle:@"Desativar envio" action:@selector(disableTapped)];
     [self addButtonWithTitle:@"Relatorio de desempenho" action:@selector(reportTapped)];
+    [self addButtonWithTitle:@"Ajustes" action:@selector(settingsTapped)];
     [self addCloseButton];
     UITapGestureRecognizer *dismissKeyboard =
         [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)];
@@ -257,6 +258,7 @@
 }
 
 - (void)reportTapped { if (self.openReport) self.openReport(); }
+- (void)settingsTapped { if (self.openSettings) self.openSettings(); }
 
 @end
 
@@ -295,6 +297,111 @@
 
 - (void)exportTapped:(UIButton *)sender {
     if (self.exportReport) self.exportReport(sender);
+}
+
+@end
+
+#pragma mark - Tela (c): configuracoes
+
+@implementation DestiniaSettingsScreen {
+    UISlider *_musicSlider;
+    UISlider *_effectsSlider;
+    UILabel *_musicValueLabel;
+    UILabel *_effectsValueLabel;
+    UISwitch *_metricsSwitch;
+    UISwitch *_nativeSwitch;
+}
+
+- (NSInteger)storedVolumeForKey:(NSString *)key {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (![defaults objectForKey:key]) return destinia::DestiniaSettings::kDefaultMusicVolume;
+    return destinia::DestiniaSettings::clampVolume((int)[defaults integerForKey:key]);
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self setupScreenWithTitle:@"Ajustes"];
+    [self addLabelWithText:@"SOM" font:[UIFont boldSystemFontOfSize:14]];
+    [self addLabelWithText:@"O som nativo (Fase 2) ainda nao esta integrado neste ramo. Os controles abaixo estao desligados e mostram os valores padrao (5 = maximo). Quando a Fase 2 chegar, o som comeca nesses valores."
+                      font:[UIFont systemFontOfSize:13]];
+    _musicSlider = [self addVolumeRowWithTitle:@"Musica" value:[self storedVolumeForKey:DESTINIA_SETTINGS_MUSIC_VOLUME_KEY] valueLabel:&_musicValueLabel];
+    _effectsSlider = [self addVolumeRowWithTitle:@"Efeitos" value:[self storedVolumeForKey:DESTINIA_SETTINGS_EFFECTS_VOLUME_KEY] valueLabel:&_effectsValueLabel];
+    // Desligados ate a integracao da Fase 2 (nao ha gerenciador de som aqui).
+    _musicSlider.enabled = NO;
+    _musicSlider.alpha = 0.5;
+    _effectsSlider.enabled = NO;
+    _effectsSlider.alpha = 0.5;
+    [self addLabelWithText:@"TELA" font:[UIFont boldSystemFontOfSize:14]];
+    _metricsSwitch = [self addSwitchRowWithTitle:@"Mostrar metricas na tela (FPS)" initialValue:self.metricsVisible action:@selector(metricsSwitchChanged:)];
+    _nativeSwitch = [self addSwitchRowWithTitle:@"Usar telas nativas" initialValue:[self nativeScreensEnabled] action:@selector(nativeSwitchChanged:)];
+    [self addLabelWithText:@"Desligado: o botao NUVEM e o gesto escondido voltam a abrir o alerta antigo de telemetria."
+                      font:[UIFont systemFontOfSize:13]];
+    [self addLabelWithText:@"SOBRE" font:[UIFont boldSystemFontOfSize:14]];
+    [self addLabelWithText:@"Destinia iOS 0.5.7 — telas nativas (Fase 5).\nO jogo continua a 16 FPS. Abrir uma tela pausa o jogo; ao fechar, o jogo volta sem perder o save."
+                      font:[UIFont systemFontOfSize:13]];
+    [self addCloseButton];
+}
+
+- (UISlider *)addVolumeRowWithTitle:(NSString *)title value:(NSInteger)value valueLabel:(UILabel **)outLabel {
+    UIStackView *row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 10;
+    row.alignment = UIStackViewAlignmentCenter;
+    UILabel *label = [[UILabel alloc] init];
+    label.text = title;
+    label.font = [UIFont systemFontOfSize:15];
+    label.textColor = [UIColor whiteColor];
+    [label.widthAnchor constraintEqualToConstant:64].active = YES;
+    [row addArrangedSubview:label];
+    UISlider *slider = [[UISlider alloc] init];
+    slider.minimumValue = destinia::DestiniaSettings::kMinVolume;
+    slider.maximumValue = destinia::DestiniaSettings::kMaxVolume;
+    slider.value = (float)value;
+    [row addArrangedSubview:slider];
+    UILabel *valueLabel = [[UILabel alloc] init];
+    valueLabel.text = [NSString stringWithFormat:@"%ld", (long)value];
+    valueLabel.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightMedium];
+    valueLabel.textColor = [UIColor whiteColor];
+    valueLabel.textAlignment = NSTextAlignmentCenter;
+    [valueLabel.widthAnchor constraintEqualToConstant:24].active = YES;
+    [row addArrangedSubview:valueLabel];
+    [self.stackView addArrangedSubview:row];
+    *outLabel = valueLabel;
+    return slider;
+}
+
+- (UISwitch *)addSwitchRowWithTitle:(NSString *)title initialValue:(BOOL)value action:(SEL)action {
+    UIStackView *row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.spacing = 10;
+    row.alignment = UIStackViewAlignmentCenter;
+    UILabel *label = [[UILabel alloc] init];
+    label.text = title;
+    label.font = [UIFont systemFontOfSize:15];
+    label.textColor = [UIColor whiteColor];
+    label.numberOfLines = 0;
+    [row addArrangedSubview:label];
+    UISwitch *toggle = [[UISwitch alloc] init];
+    toggle.on = value;
+    [toggle addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [row addArrangedSubview:toggle];
+    [self.stackView addArrangedSubview:row];
+    return toggle;
+}
+
+- (BOOL)nativeScreensEnabled {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (![defaults objectForKey:DESTINIA_SCREENS_NATIVE_KEY]) return YES;
+    return [defaults boolForKey:DESTINIA_SCREENS_NATIVE_KEY];
+}
+
+- (void)metricsSwitchChanged:(UISwitch *)toggle {
+    self.metricsVisible = toggle.on;
+    if (self.metricsVisibleChanged) self.metricsVisibleChanged(toggle.on);
+}
+
+- (void)nativeSwitchChanged:(UISwitch *)toggle {
+    [NSUserDefaults.standardUserDefaults setBool:toggle.on forKey:DESTINIA_SCREENS_NATIVE_KEY];
 }
 
 @end
