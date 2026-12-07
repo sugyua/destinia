@@ -31,10 +31,21 @@ static constexpr size_t kWidth=400;
 static constexpr size_t kHeight=240;
 static constexpr size_t kFrameBytes=kWidth*kHeight*2;
 
+// Build 35 (Fase 0): 3 buffers RGBA reutilizados em rotacao, em vez de
+// alocar 384 KB a cada quadro. Com 3 buffers, o buffer sendo preenchido
+// nunca e o que esta na tela no momento.
+static NSMutableData *DestiniaRGBABuffers[3];
+static size_t DestiniaRGBABufferIndex=0;
+
 static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     if (!pixels) return nil;
     // Fill the provider-owned storage directly; avoid a second full RGBA copy.
-    NSMutableData *bytes=[NSMutableData dataWithLength:kWidth*kHeight*4];
+    NSMutableData *bytes=DestiniaRGBABuffers[DestiniaRGBABufferIndex];
+    if (!bytes) {
+        bytes=[NSMutableData dataWithLength:kWidth*kHeight*4];
+        DestiniaRGBABuffers[DestiniaRGBABufferIndex]=bytes;
+    }
+    DestiniaRGBABufferIndex=(DestiniaRGBABufferIndex+1)%3;
     uint8_t *rgba=static_cast<uint8_t *>(bytes.mutableBytes);
     for (size_t i=0;i<kWidth*kHeight;++i) {
         const uint16_t p=uint16_t(pixels[i*2]) |
@@ -76,6 +87,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,strong) UIButton *metricsButton;
 @property (nonatomic,strong) UIButton *profileButton;
 @property (nonatomic,strong) UIButton *reportButton;
+@property (nonatomic,strong) UILabel *cloudLabel;
+@property (nonatomic,strong) UIButton *cloudButton;
+@property (nonatomic,copy) void (^cloudButtonCallback)(void);
 @property (nonatomic,assign) BOOL profileExpanded;
 @property (nonatomic,copy) void (^cloudSettingsCallback)(void);
 @end
@@ -137,6 +151,28 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         button.hidden=YES;
         [self.view addSubview:button];
     }
+    // Build 35 (Fase 0): status da telemetria sempre visivel na tela, com
+    // botao para abrir a configuracao sem precisar do gesto escondido.
+    self.cloudButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.cloudButton setTitle:@"NUVEM" forState:UIControlStateNormal];
+    [self.cloudButton addTarget:self action:@selector(openCloudSettingsButton) forControlEvents:UIControlEventTouchUpInside];
+    self.cloudButton.titleLabel.font=[UIFont boldSystemFontOfSize:11];
+    [self.cloudButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.cloudButton.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
+    self.cloudButton.layer.cornerRadius=5;
+    [self.view addSubview:self.cloudButton];
+    self.cloudLabel=[[UILabel alloc] initWithFrame:CGRectZero];
+    self.cloudLabel.text=@"Nuvem: nao configurada";
+    self.cloudLabel.font=[UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightMedium];
+    self.cloudLabel.textColor=[UIColor colorWithWhite:0.9 alpha:1];
+    self.cloudLabel.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.65];
+    self.cloudLabel.textAlignment=NSTextAlignmentLeft;
+    self.cloudLabel.adjustsFontSizeToFitWidth=YES;
+    self.cloudLabel.minimumScaleFactor=0.7;
+    self.cloudLabel.layer.cornerRadius=5;
+    self.cloudLabel.layer.masksToBounds=YES;
+    self.cloudLabel.userInteractionEnabled=NO;
+    [self.view addSubview:self.cloudLabel];
 #if DESTINIA_DIAGNOSTIC_HUD
     self.debugHUD=[[DestiniaDiagnosticHUD alloc] initWithFrame:CGRectZero];
     self.debugHUD.hidden=YES;
@@ -152,6 +188,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)openCloudSettings:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state==UIGestureRecognizerStateBegan && self.cloudSettingsCallback) self.cloudSettingsCallback();
 }
+- (void)openCloudSettingsButton { if (self.cloudButtonCallback) self.cloudButtonCallback(); }
 - (void)toggleMetrics { if (self.metricsCallback) self.metricsCallback(); }
 - (void)requestProfile { if (self.profileCallback) self.profileCallback(); }
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
@@ -175,6 +212,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.statusLabel.frame=CGRectMake(
         safe.origin.x+10,safe.origin.y+6,
         MAX(100,safe.size.width-20),self.profileExpanded?140:38);
+    self.cloudButton.frame=CGRectMake(safe.origin.x+8,CGRectGetMaxY(safe)-40,76,30);
+    self.cloudLabel.frame=CGRectMake(safe.origin.x+92,CGRectGetMaxY(safe)-40,MIN(260.0,MAX(100.0,safe.size.width-108.0)),30);
 #if DESTINIA_DIAGNOSTIC_HUD
     // Place the debug panel outside the game HUD's top status region.
     const CGFloat panelWidth=MIN(236.0,MAX(180.0,safe.size.width*0.39));
@@ -471,6 +510,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         _diagnosticLog.add([entry UTF8String]);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_controller.fpsLabel.text=[NSString stringWithFormat:@"%.1f FPS",fps];
+            self->_controller.cloudLabel.text=[self->_cloudTelemetry shortCloudStatus];
         });
         [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
 #if DESTINIA_DIAGNOSTIC_HUD
@@ -573,6 +613,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
             if (!visible) { live->_lastProfile=nil; live->_controller.profileExpanded=NO; }
         }];
     };
+    _controller.cloudButtonCallback=_controller.cloudSettingsCallback;
     _controller.profileCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
@@ -586,7 +627,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
         if (!owner) return;
         // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
         {
-            std::string text="Destinia iOS 0.5.6 diagnostico build 33 - cloud telemetry\n"
+            std::string text="Destinia iOS 0.5.7 build 35 - cloud telemetry\n"
                 "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
                 "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
             if (owner->_checkpointSymbols) {
