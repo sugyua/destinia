@@ -79,15 +79,23 @@ void EnsureObservers() {
 // por setSoundsRoot, <App>.app/res/raw (onde o workflow copia
 // game/res/raw) e <App>.app/assets (reserva, caso os sons caiam la).
 // So roda na fila de audio. Devolve nil quando nao existe.
+// Defesa em profundidade: stringWithUTF8String devolve nil se a string C
+// for invalida, e addObject:nil derruba o jogo. Um som ausente ou com
+// caminho invalido so fica mudo, nunca trava.
 NSURL *SoundFileURL(int soundId) {
     NSString *name=[NSString stringWithUTF8String:
         destiniaSoundFileName(soundId).c_str()];
+    if (!name) return nil;
     NSMutableArray<NSString *> *dirs=[NSMutableArray array];
-    if (!sSoundsRoot.empty())
-        [dirs addObject:[NSString stringWithUTF8String:sSoundsRoot.c_str()]];
+    if (!sSoundsRoot.empty()) {
+        NSString *root=[NSString stringWithUTF8String:sSoundsRoot.c_str()];
+        if (root) [dirs addObject:root];
+    }
     NSString *bundle=[[NSBundle mainBundle] bundlePath];
-    [dirs addObject:[bundle stringByAppendingPathComponent:@"res/raw"]];
-    [dirs addObject:[bundle stringByAppendingPathComponent:@"assets"]];
+    NSString *rawDir=[bundle stringByAppendingPathComponent:@"res/raw"];
+    if (rawDir) [dirs addObject:rawDir];
+    NSString *assetsDir=[bundle stringByAppendingPathComponent:@"assets"];
+    if (assetsDir) [dirs addObject:assetsDir];
     NSFileManager *fm=[NSFileManager defaultManager];
     for (NSString *dir in dirs) {
         NSString *path=[dir stringByAppendingPathComponent:name];
@@ -162,8 +170,14 @@ SoundManager &SoundManager::shared() {
 
 void SoundManager::setSoundsRoot(const std::string &root) {
     EnsureObservers();
+    // Copia ANTES do dispatch_async e captura por valor: o bloco
+    // capturava a referencia do parametro, mas o std::string temporario
+    // da chamada (main.mm) morre no fim da expressao. O bloco roda
+    // depois, lia memoria liberada e SoundFileURL explodia em
+    // addObject:nil. Nunca capturar referencia de parametro em bloco async.
+    std::string rootCopy=root;
     dispatch_async(SoundQueue(),^{
-        sSoundsRoot=root;
+        sSoundsRoot=rootCopy;
         EnsureAudioSession();
     });
 }
