@@ -10,12 +10,12 @@
 int main() {
     using namespace destinia;
     // Mapa id -> arquivo, igual ao host Windows (host/main.cpp, soundFile).
-    assert(destiniaSoundFileName(0)=="eff00.ogg");
-    assert(destiniaSoundFileName(1)=="eff01.ogg");
-    assert(destiniaSoundFileName(9)=="eff09.ogg");
-    assert(destiniaSoundFileName(25)=="eff25.ogg");
-    assert(destiniaSoundFileName(50)=="eff50.ogg");
-    assert(destiniaSoundFileName(99)=="eff99.ogg");
+    assert(destiniaSoundFileName(0)=="eff00.m4a");
+    assert(destiniaSoundFileName(1)=="eff01.m4a");
+    assert(destiniaSoundFileName(9)=="eff09.m4a");
+    assert(destiniaSoundFileName(25)=="eff25.m4a");
+    assert(destiniaSoundFileName(50)=="eff50.m4a");
+    assert(destiniaSoundFileName(99)=="eff99.m4a");
     assert(destiniaSoundFileName(100)=="bg100.mp3");
     assert(destiniaSoundFileName(107)=="bg107.mp3");
     // Efeito (< 100) ou musica (>= 100).

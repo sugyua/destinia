@@ -5,11 +5,17 @@
 // setSoundVolume(ch, level). No iOS essas chamadas eram ignoradas
 // (arm_import_runtime.cpp, indice 141). Agora elas chegam aqui.
 //
-// Mapa id -> arquivo: igual ao host Windows (host/main.cpp, soundFile):
-//   id < 100  -> effXX.ogg (efeito)
+// Mapa id -> arquivo: igual ao host Windows (host/main.cpp, soundFile),
+// com uma diferenca: os efeitos sao .m4a (AAC), nao .ogg.
+// Motivo (build 43): o AVAudioPlayer nao decodifica OGG Vorbis, e os
+// 27 efeitos eram .ogg — por isso estavam mudos desde o build 37.
+// O workflow converte os eff*.ogg para .m4a (AAC 96k) em build, num
+// diretorio de staging, sem apagar os .ogg originais do repo.
+//   id < 100  -> effXX.m4a (efeito)
 //   id >= 100 -> bgXXX.mp3 (musica, em loop)
-// Arquivos reais em game/res/raw/: eff00..eff25 e eff50 (27 efeitos) e
-// bg100..bg107 (8 musicas), 3,4 MB no total.
+// Arquivos reais em game/res/raw/: eff00..eff25 e eff50 (27 efeitos .ogg)
+// e bg100..bg107 (8 musicas .mp3), 3,4 MB no total. No IPA entram os
+// .m4a convertidos (282 KB) e os bg*.mp3 intactos.
 //
 // Regras:
 // - Nada de carregar/decodificar na thread do quadro: playSound() so
@@ -21,7 +27,8 @@
 //   e mistura com o audio de outros apps.
 // - Pausa quando o app vai para o fundo; retoma a musica ao voltar.
 // - Sem a pasta de sons no IPA o gerenciador fica mudo sem erro e sem
-//   travar o jogo. A pasta entra no IPA pelo workflow (cp -R game/res/raw).
+//   travar o jogo. A pasta entra no IPA pelo workflow (staging com os
+//   efeitos convertidos para .m4a + cp -R do staging para $APP/res/raw).
 // - Chave de reserva: setEnabled(false) (ou compilar com
 //   -DDESTINIA_NATIVE_SOUND=0) volta ao comportamento antigo.
 #include <cstdio>
@@ -31,11 +38,11 @@ namespace destinia {
 // Efeito (id < 100) ou musica (id >= 100). Igual ao host Windows.
 inline bool destiniaSoundIsMusic(int id) { return id>=100; }
 
-// Nome do arquivo de um id, sem a pasta. Ex.: 1 -> "eff01.ogg",
-// 50 -> "eff50.ogg", 100 -> "bg100.mp3".
+// Nome do arquivo de um id, sem a pasta. Ex.: 1 -> "eff01.m4a",
+// 50 -> "eff50.m4a", 100 -> "bg100.mp3".
 inline std::string destiniaSoundFileName(int id) {
     char name[32];
-    if (id<100) std::snprintf(name,sizeof name,"eff%02d.ogg",id);
+    if (id<100) std::snprintf(name,sizeof name,"eff%02d.m4a",id);
     else std::snprintf(name,sizeof name,"bg%03d.mp3",id);
     return std::string(name);
 }

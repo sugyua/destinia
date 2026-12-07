@@ -5,6 +5,7 @@
 #import "DestiniaControllerBridge.h"
 #include "DestiniaSound.h"
 #import "DestiniaScreens.h"
+#import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
 #include "stall_watchdog.h"
@@ -367,6 +368,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     // Fase 5: ultimo resumo de desempenho (fila principal), para a tela de
     // relatorio. Sao os mesmos numeros do relatorio exportado.
     NSString *_lastPerfSummary;
+    // Build 43: log de crash na tela (pedido do Marcio).
+    NSString *_crashSessionId;
+    NSString *_lastCrashSummary;
+    destinia::PreviousSession _prevSession;
+    BOOL _hasPrevSession;
 }
 
 - (void)showStatus:(NSString *)status {
@@ -445,6 +451,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             static_cast<long>(NSProcessInfo.processInfo.thermalState)];
         owner->_diagnosticLog.add([entry UTF8String]);
         [owner->_cloudTelemetry enqueue:@{@"kind":@"stall",@"frame":@(stall.frame),@"active_ms":@(stall.elapsedMs),@"phase":@(static_cast<unsigned>(stall.phase)),@"thermal":@(NSProcessInfo.processInfo.thermalState)}];
+        destinia::crashNoteStall(static_cast<uint32_t>(stall.elapsedMs));
         NSLog(@"%@",entry);
     });
     dispatch_source_set_timer(
@@ -508,6 +515,8 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _previousFrameStart=tickStart;
     _hasPreviousFrame=true;
     _stallWatchdog.begin(_frameIndex+1,_previousGuestDelayMs);
+    destinia::crashNoteFrame(_frameIndex + 1);
+    destinia::crashNoteGuestPc(destinia::g_lastGuestFunctionEntryPc.load(std::memory_order_relaxed));
     uint32_t nextMs=0;
     char error[512]={};
     if (!destinia_game_step(
@@ -615,6 +624,10 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             self->_controller.cloudLabel.text=[self->_cloudTelemetry shortCloudStatus];
         });
         [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
+        destinia::crashNoteStats(static_cast<uint32_t>(fps * 100),
+                                 static_cast<uint32_t>(_peakArmMs * 100),
+                                 static_cast<uint32_t>(DestiniaResidentMemoryMiB()));
+        destinia::crashUpdateSessionMarker([DestiniaCrashLogDirectory() UTF8String]);
         // Fase 5: resumo para a tela de relatorio — os mesmos numeros do
         // relatorio exportado (SAMPLE + resumo da telemetria profunda).
         // Montado na fila principal, que e onde UIDevice pode ser lido.
@@ -627,8 +640,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             const double summaryUiDelay=_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0;
             NSString *deepText=[NSString stringWithUTF8String:_deepTelemetry.summaryText().c_str()];
             dispatch_async(dispatch_get_main_queue(), ^{
+                NSString *crashPrefix = self->_lastCrashSummary
+                    ? [NSString stringWithFormat:@"%@\n\n", self->_lastCrashSummary]
+                    : @"";
                 self->_lastPerfSummary=[NSString stringWithFormat:
-                    @"FPS %.1f (tela %.1f)\n"
+                    @"%@FPS %.1f (tela %.1f)\n"
                     @"ARM32 medio %.1f ms | pico %.1f ms\n"
                     @"Preparo %.2f ms\n"
                     @"Quadro medio %.1f ms | pico %.1f ms\n"
@@ -638,6 +654,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
                     @"Bateria: %.0f%%\n"
                     @"Quedas de apresentacao: %llu | atraso UI %.2f ms\n"
                     @"\n%@",
+                    crashPrefix,
                     summaryFps,summaryUiFps,summaryAvgArm,summaryPeakArm,summaryAvgPrep,
                     summaryAvgFrame,summaryPeakFrame,
                     (unsigned long long)summarySlow,
@@ -691,6 +708,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     if (nextMs==0) {
         _stallWatchdog.complete();
         _ready=false;
+        destinia::crashClearSessionMarker([DestiniaCrashLogDirectory() UTF8String]);
         [self showStatus:@"Destinia encerrou a execucao."];
         return;
     }
@@ -711,7 +729,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 
 - (void)exportReportFromView:(UIView *)sourceView {
     // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
-    std::string text="Destinia iOS 0.5.7 build 42 - cloud telemetry\n"
+    std::string text="Destinia iOS 0.5.7 build 43 - cloud telemetry\n"
         "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
         "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
     if (_checkpointSymbols) {
@@ -737,6 +755,9 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             text += "\n";
         }
     }
+    // Build 43: secoes CRASH_LAST / CRASH_1..3 no relatorio exportado.
+    std::string crashText = destinia::crashReportText([DestiniaCrashLogDirectory() UTF8String]);
+    if (!crashText.empty()) { text += crashText; text += "\n"; }
     text+=_diagnosticLog.text();
     text+="\n";
     text+=_deepTelemetry.reportText();
@@ -876,6 +897,29 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _paused.store(false);
     _showMetrics.store(false);
     _cloudTelemetry=[[DestiniaCloudTelemetry alloc] init];
+    // Build 43: log de crash. Ordem obrigatoria: checar a sessao
+    // anterior -> girar os registros -> instalar os handlers ->
+    // escrever o marcador novo.
+    _crashSessionId = NSUUID.UUID.UUIDString;
+    NSString *crashDir = DestiniaCrashLogDirectory();
+    _prevSession = destinia::crashCheckPreviousSession([crashDir UTF8String]);
+    _hasPrevSession = _prevSession.markerPresent || _prevSession.hasRecord;
+    destinia::crashRotate([crashDir UTF8String]);
+    if (!DestiniaCrashLogInstallIOS(43, _crashSessionId))
+        NSLog(@"Destinia crash log: install falhou");
+    destinia::crashWriteSessionMarker([crashDir UTF8String], 43, "0.5.7",
+                                      [_crashSessionId UTF8String], nullptr);
+    if (_prevSession.hasRecord)
+        _lastCrashSummary = [NSString stringWithUTF8String:
+            destinia::crashSummaryLine(_prevSession.record).c_str()];
+    else if (_prevSession.markerPresent)
+        _lastCrashSummary = _prevSession.markerFrame > 0
+            ? [NSString stringWithFormat:
+                @"Último fechamento: sem registro de erro interno — o app foi fechado pelo sistema ou à força (quadro %u)",
+                _prevSession.markerFrame]
+            : @"Último fechamento: sem registro de erro interno — o app foi fechado pelo sistema ou à força";
+    else
+        _lastCrashSummary = nil;
     _framePresentationPending.store(false);
     _nativeScreensOpen.store(0);
     _lastPerfSummary=nil;
@@ -1009,6 +1053,27 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             _totalArmMs=0;
             _totalPreparationMs=0;
             _frameIndex=4;
+            // Build 43: se a sessao anterior nao saiu limpa, mostra a
+            // tela de crash por cima do jogo pausado (mesmo encadeamento
+            // da Fase 5: presentNativeScreen / closeNativeScreen).
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!self->_hasPrevSession) return;
+                DestiniaCrashScreen *screen = DestiniaCrashScreenForSession(self->_prevSession);
+                if (!screen) return;
+                __weak AppDelegate *weakSelf = self;
+                __weak DestiniaCrashScreen *weakScreen = screen;
+                screen.openReport = ^{
+                    AppDelegate *owner = weakSelf;
+                    DestiniaCrashScreen *from = weakScreen;
+                    if (owner && from) [owner openPerformanceScreenFrom:from];
+                };
+                screen.closeHandler = ^{
+                    AppDelegate *owner = weakSelf;
+                    DestiniaCrashScreen *s = weakScreen;
+                    if (owner && s) [owner closeNativeScreen:s];
+                };
+                [self presentNativeScreen:screen from:self->_controller];
+            });
             [self showPixels:pixels frameNum:_frameIndex];
             [self armTimerNs:62500000ULL];
         }
@@ -1026,6 +1091,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     destinia::SoundManager::shared().setBackgrounded(false);
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
+    destinia::crashClearSessionMarker([DestiniaCrashLogDirectory() UTF8String]);
     _paused.store(true);
     if (_freezeMonitor) dispatch_source_cancel(_freezeMonitor);
     dispatch_async(_gameQueue,^{ destinia_game_close(); });
