@@ -65,7 +65,19 @@ bool NativeCombat::writeReg(int reg, uint32_t value) {
 }
 
 void NativeCombat::fail(const char *what) {
+    ++failCount_;
+    if (what) {
+        std::snprintf(lastFail_, sizeof(lastFail_), "%s", what);
+    }
     std::fprintf(stderr, "NativeCombat: %s\n", what);
+}
+
+// Falha segura (b41, crash do build 40 no primeiro hit): registra a
+// falha e devolve R0=0 ao convidado, em vez de voltar sem escrever R0
+// (o que deixava R0 = argumento original e fabricava acerto/critico).
+void NativeCombat::failReturnZero(const char *what) {
+    fail(what);
+    writeReg(UC_ARM_REG_R0, 0);
 }
 
 bool NativeCombat::resolvePointers() {
@@ -144,15 +156,22 @@ bool NativeCombat::loadGame(CombatGame &g) {
         return false;
     if (!readBytes(attrUpPtr_, g.attrUp.data(), g.attrUp.size()))
         return false;
+    // Tabela de skill do monstro (Game+0x4a70, 91 bytes). So
+    // monsterHitProc e monsterHitMonProc usam (monsterCritCheck e o ramo
+    // de monstro x monstro); heroHitProc nunca le. Por isso, se o
+    // ponteiro nao puder ser lido ou apontar para fora do mapeamento,
+    // trata como tabela vazia (o mesmo que ponteiro nulo) em vez de
+    // abortar o golpe: abortar aqui no primeiro hit deixava R0 com o
+    // indice do monstro e o chamador fabricava acerto/critico (b40).
     uint32_t tablePtr = 0;
     if (!readBytes(gamePtr_ + kMonsterSkillTablePtrOff, &tablePtr,
                    sizeof(tablePtr)))
-        return false;
+        tablePtr = 0;
     g.monsterSkillTable.fill(0);
     if (tablePtr != 0 &&
         !readBytes(tablePtr, g.monsterSkillTable.data(),
                    g.monsterSkillTable.size()))
-        return false;
+        g.monsterSkillTable.fill(0);
     g.netMult244 = 100;
     g.netMult246 = 100;
     if (netDataPtr_ != 0) {
@@ -296,15 +315,17 @@ void NativeCombat::onHeroHitProc(uc_engine *, uint64_t, uint32_t,
     uint32_t monsterIndex = 0, applyFlag = 0;
     if (!self->readReg(UC_ARM_REG_R0, monsterIndex) ||
         !self->readReg(UC_ARM_REG_R1, applyFlag)) {
-        self->fail("heroHitProc: argumentos invalidos");
+        self->failReturnZero("heroHitProc: argumentos invalidos");
         return;
     }
     if (monsterIndex >= kMaxMonsterIndex) {
-        self->fail("heroHitProc: indice de monstro fora da faixa");
-        self->writeReg(UC_ARM_REG_R0, 0);
+        self->failReturnZero("heroHitProc: indice de monstro fora da faixa");
         return;
     }
-    if (!self->resolvePointers()) return;
+    if (!self->resolvePointers()) {
+        self->failReturnZero("heroHitProc: nao resolveu ponteiros");
+        return;
+    }
     CombatGame g;
     CombatMonster mon;
     CombatRng rng;
@@ -313,14 +334,14 @@ void NativeCombat::onHeroHitProc(uc_engine *, uint64_t, uint32_t,
     if (!self->loadGame(g) || !self->loadMonster(monAddr, mon) ||
         !self->readBytes(self->mmainPtr_ + kRngStateOff, &rng.state,
                          sizeof(rng.state))) {
-        self->fail("heroHitProc: nao leu o estado do jogo");
+        self->failReturnZero("heroHitProc: nao leu o estado do jogo");
         return;
     }
     const int ret = heroHitProc(g, mon, monsterIndex, applyFlag, rng);
     if (!self->storeMonster(monAddr, mon) ||
         !self->storeGameScalars(g, false) ||
         !self->storeEffQueues(g) || !self->storeRng(rng)) {
-        self->fail("heroHitProc: nao devolveu o estado do jogo");
+        self->failReturnZero("heroHitProc: nao devolveu o estado do jogo");
         return;
     }
     ++self->heroCalls_;
@@ -333,24 +354,27 @@ void NativeCombat::onMonsterHitProc(uc_engine *, uint64_t, uint32_t,
     uint32_t monsterPtr = 0, applyFlag = 0;
     if (!self->readReg(UC_ARM_REG_R0, monsterPtr) ||
         !self->readReg(UC_ARM_REG_R1, applyFlag)) {
-        self->fail("monsterHitProc: argumentos invalidos");
+        self->failReturnZero("monsterHitProc: argumentos invalidos");
         return;
     }
-    if (!self->resolvePointers()) return;
+    if (!self->resolvePointers()) {
+        self->failReturnZero("monsterHitProc: nao resolveu ponteiros");
+        return;
+    }
     CombatGame g;
     CombatMonster mon;
     CombatRng rng;
     if (!self->loadGame(g) || !self->loadMonster(monsterPtr, mon) ||
         !self->readBytes(self->mmainPtr_ + kRngStateOff, &rng.state,
                          sizeof(rng.state))) {
-        self->fail("monsterHitProc: nao leu o estado do jogo");
+        self->failReturnZero("monsterHitProc: nao leu o estado do jogo");
         return;
     }
     const int ret = monsterHitProc(g, mon, applyFlag, rng);
     if (!self->storeMonster(monsterPtr, mon) ||
         !self->storeGameScalars(g, true) || !self->storeEffQueues(g) ||
         !self->storeRng(rng)) {
-        self->fail("monsterHitProc: nao devolveu o estado do jogo");
+        self->failReturnZero("monsterHitProc: nao devolveu o estado do jogo");
         return;
     }
     ++self->monsterCalls_;
@@ -363,15 +387,17 @@ void NativeCombat::onMonsterHitMonProc(uc_engine *, uint64_t, uint32_t,
     uint32_t attackerPtr = 0, targetIndex = 0;
     if (!self->readReg(UC_ARM_REG_R0, attackerPtr) ||
         !self->readReg(UC_ARM_REG_R1, targetIndex)) {
-        self->fail("monsterHitMonProc: argumentos invalidos");
+        self->failReturnZero("monsterHitMonProc: argumentos invalidos");
         return;
     }
     if (targetIndex >= kMaxMonsterIndex) {
-        self->fail("monsterHitMonProc: indice do alvo fora da faixa");
-        self->writeReg(UC_ARM_REG_R0, 0);
+        self->failReturnZero("monsterHitMonProc: indice do alvo fora da faixa");
         return;
     }
-    if (!self->resolvePointers()) return;
+    if (!self->resolvePointers()) {
+        self->failReturnZero("monsterHitMonProc: nao resolveu ponteiros");
+        return;
+    }
     CombatGame g;
     CombatMonster attacker, target;
     CombatRng rng;
@@ -381,7 +407,7 @@ void NativeCombat::onMonsterHitMonProc(uc_engine *, uint64_t, uint32_t,
         !self->loadMonster(targetAddr, target) ||
         !self->readBytes(self->mmainPtr_ + kRngStateOff, &rng.state,
                          sizeof(rng.state))) {
-        self->fail("monsterHitMonProc: nao leu o estado do jogo");
+        self->failReturnZero("monsterHitMonProc: nao leu o estado do jogo");
         return;
     }
     const int ret =
@@ -390,7 +416,7 @@ void NativeCombat::onMonsterHitMonProc(uc_engine *, uint64_t, uint32_t,
         !self->storeMonster(targetAddr, target) ||
         !self->storeGameScalars(g, false) || !self->storeEffQueues(g) ||
         !self->storeRng(rng)) {
-        self->fail("monsterHitMonProc: nao devolveu o estado do jogo");
+        self->failReturnZero("monsterHitMonProc: nao devolveu o estado do jogo");
         return;
     }
     ++self->monsterMonCalls_;
@@ -399,6 +425,15 @@ void NativeCombat::onMonsterHitMonProc(uc_engine *, uint64_t, uint32_t,
 
 bool NativeCombat::install(uint32_t imageBase, std::string &error) {
     imageBase_ = imageBase;
+    // b41 (crash do build 40 no primeiro hit): resolve os ponteiros da
+    // GOT AGORA, antes de remendar qualquer codigo. Se a GOT nao estiver
+    // legivel, o jogo nem abre (falha visivel na abertura) em vez de
+    // falhar no meio da luta e devolver R0 errado. A GOT ja esta
+    // preenchida aqui: a .so foi carregada e relocada antes de install().
+    if (!resolvePointers()) {
+        error = "combate nativo: nao resolveu ponteiros da GOT";
+        return false;
+    }
     struct HookSpec {
         uint32_t entry;
         uint32_t literalAddr;

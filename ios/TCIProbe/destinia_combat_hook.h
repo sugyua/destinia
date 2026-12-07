@@ -1,8 +1,16 @@
 // Fase 6 — hook do combate nativo (heroHitProc, monsterHitProc,
 // monsterHitMonProc).
 //
-// DESLIGADO por padrao: so liga com DESTINIA_FAST_COMBAT no teste, ou com
-// -DDESTINIA_NATIVE_COMBAT=1 (o workflow do iPhone ainda NAO define).
+// LIGADO no iPhone desde o build 40 com -DDESTINIA_NATIVE_COMBAT=1
+// (workflow ios-device-diagnostics.yml). Build 40 crashou/travou no
+// primeiro hit (07/12/2026): todos os retornos de erro dos callbacks
+// voltavam SEM escrever R0, e o chamador interpretava o argumento
+// original (indice do monstro) como resultado — fabricando acerto ou
+// critico. Correcao (b41): toda falha escreve R0=0 (valor de
+// "erro/sem dano" do proprio contrato) e e contada em failCount_;
+// os ponteiros da GOT sao resolvidos em install(), nao so no
+// primeiro golpe; e a tabela Game+0x4a70, que heroHitProc nunca usa,
+// nao aborta mais o golpe se nao puder ser lida.
 // O caminho antigo fica intacto na .so: a entrada de cada funcao original
 // e verificada por assinatura Thumb antes de ser remendada com `bx lr`, e
 // o hook devolve o controle ao chamador com o mesmo contrato de retorno
@@ -42,6 +50,12 @@ public:
     uint64_t heroCalls() const { return heroCalls_; }
     uint64_t monsterCalls() const { return monsterCalls_; }
     uint64_t monsterMonCalls() const { return monsterMonCalls_; }
+    // Falhas do hook desde a instalacao (b41): quantas vezes um callback
+    // falhou e devolveu R0=0, e a mensagem da ultima falha. Serve para o
+    // relatorio do app mostrar que o golpe nativo falhou, em vez de a
+    // falha sumir so no stderr.
+    uint64_t failCount() const { return failCount_; }
+    const char *lastFailure() const { return lastFail_; }
 
 private:
     static constexpr uint32_t kMaxMonsterIndex = 64;
@@ -57,10 +71,16 @@ private:
     bool readReg(int reg, uint32_t &value);
     bool writeReg(int reg, uint32_t value);
     void fail(const char *what);
+    // Falha segura (b41): registra a falha e devolve R0=0 ao convidado.
+    // R0=0 e o valor de "erro/sem dano" do proprio contrato (heroHitProc:
+    // 0 erro, e checkMonsterBeaten volta ao loop; monsterHitProc e
+    // monsterHitMonProc: 0 = sem dano). Sem isso, o convidado voltava
+    // com R0 = argumento original e fabricava acerto/critico.
+    void failReturnZero(const char *what);
 
-    // Resolve os ponteiros da GOT na primeira chamada (a GOT ja esta
-    // preenchida quando install() roda, mas a leitura preguicosa nao
-    // custa nada e nao depende da ordem do carregador).
+    // Resolve os ponteiros da GOT. Desde a b41, install() resolve com
+    // avidez (falha na abertura, visivel); a chamada preguicosa no
+    // primeiro golpe continua como reserva, mas nao deve mais falhar.
     bool resolvePointers();
     bool loadGame(CombatGame &g);
     bool loadMonster(uint32_t addr, CombatMonster &m);
@@ -90,6 +110,8 @@ private:
     uint64_t heroCalls_ = 0;
     uint64_t monsterCalls_ = 0;
     uint64_t monsterMonCalls_ = 0;
+    uint64_t failCount_ = 0;
+    char lastFail_[128] = {};
 };
 
 }  // namespace destinia
