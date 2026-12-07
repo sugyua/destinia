@@ -3,6 +3,7 @@
 #import "DestiniaDiagnosticHUD.h"
 #import "DestiniaCloudTelemetry.h"
 #import "DestiniaControllerBridge.h"
+#include "DestiniaSound.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
 #include "stall_watchdog.h"
@@ -598,6 +599,14 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.window.rootViewController=_controller;
     [self.window makeKeyAndVisible];
 
+    // Fase 2: som nativo. A pasta res/raw entra no IPA pelo workflow
+    // (cp -R game/res/raw "$APP/res/raw"); sem ela o gerenciador fica
+    // mudo, sem erro e sem travar o jogo.
+    NSString *soundsRoot=[[[NSBundle mainBundle] bundlePath]
+        stringByAppendingPathComponent:@"res/raw"];
+    destinia::SoundManager::shared().setSoundsRoot(
+        [soundsRoot fileSystemRepresentation]);
+
     __weak AppDelegate *weakSelf=self;
     _controller.cloudSettingsCallback=^{
         AppDelegate *owner=weakSelf;
@@ -747,10 +756,12 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 
 - (void)applicationWillResignActive:(UIApplication *)application {
     _paused.store(true);
+    destinia::SoundManager::shared().setBackgrounded(true);
     [_cloudTelemetry flush];
 }
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     _paused.store(false);
+    destinia::SoundManager::shared().setBackgrounded(false);
 }
 - (void)applicationWillTerminate:(UIApplication *)application {
     _paused.store(true);
