@@ -268,6 +268,21 @@ static int destinia_probe_impl(
                         "Falha no native drawAlpScreen16: "+runtimeError);
                 }
             }
+#if defined(DESTINIA_NATIVE_SINGLE_MODE) && DESTINIA_NATIVE_SINGLE_MODE
+            // Fase 7, opcao (a): Multi Mode desligado. Sem a flag (ou com
+            // =0) o hook nao instala e o jogo volta ao comportamento do
+            // build 35 (espera de rede e erro 15 no menu).
+            const bool singleModeEnabled=true;
+#else
+            const bool singleModeEnabled=
+                std::getenv("DESTINIA_SINGLE_MODE")!=nullptr;
+#endif
+            if (singleModeEnabled &&
+                !runtime->enableSingleModeMenu(
+                    static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error(
+                    "Falha no Single Mode (Fase 7): "+runtimeError);
+            }
             if (nativeSimpleClipEnabled &&
                 !runtime->enableNativeSimpleClipRow(
                     static_cast<uint32_t>(base),runtimeError)) {
@@ -773,6 +788,13 @@ extern "C" int destinia_game_step(
 
 extern "C" void destinia_game_profile_next(void) {
     if (activeGame) activeGame->profilePending=true;
+}
+
+// Fase 7, opcao (a): quantos logins do Multi foram bloqueados desde a
+// ultima leitura (zera ao ler; o main.mm consulta a cada quadro).
+extern "C" uint32_t destinia_game_single_mode_blocked(void) {
+    if (!activeGame || !activeGame->runtime) return 0;
+    return activeGame->runtime->takeSingleModeBlockedCount();
 }
 
 extern "C" int destinia_game_touch(
