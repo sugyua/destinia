@@ -1,3 +1,10 @@
+# FASE 1 — BUILD 36 (oficial) — NAO ENVIAR AO GITHUB POR API (403 sem permissao workflows)
+# Colar pelo navegador do Marcio em: sugyua/destinia, ramo ios/oficial,
+# arquivo .github/workflows/ios-device-diagnostics.yml (substituir o conteudo).
+# Base: copia exata do workflow do build 35 que rodou verde (run 47752529658),
+# com 3 mudancas: checkout ios/b35-fase0 -> ios/oficial, versao 0.5.7.35 -> 0.5.7.36,
+# CFBundleVersion 35 -> 36. Nao usar o rascunho local ios-device-diagnostics-b35.yml:
+# ele tem o nome antigo deep_telemetry_test.cpp (underscore), que quebrou o 1o build 35.
 name: iOS Device Diagnostics
 
 on:
@@ -23,7 +30,7 @@ jobs:
           set -euo pipefail
           git init .
           git remote add origin https://github.com/sugyua/destinia.git
-          git fetch --depth 1 origin ios/b35-fase0
+          git fetch --depth 1 origin ios/oficial
           git checkout --detach FETCH_HEAD
           git rev-parse HEAD
 
@@ -366,9 +373,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.35</string>
+            <string>0.5.7.36</string>
             <key>CFBundleVersion</key>
-            <string>35</string>
+            <string>36</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
