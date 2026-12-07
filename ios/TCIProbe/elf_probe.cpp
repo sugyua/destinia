@@ -1,6 +1,7 @@
 #include "../../common/elf_image.h"
 #include "arm_import_runtime.h"
 #include "destinia_combat_hook.h"
+#include "destinia_monsters_hook.h"
 #include <unicorn/unicorn.h>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,7 @@ struct ActiveGame {
     uc_engine *uc=nullptr;
     std::unique_ptr<destinia::ArmImportRuntime> runtime;
     std::unique_ptr<destinia::NativeCombat> nativeCombat;
+    std::unique_ptr<destinia::NativeMonsters> nativeMonsters;
     uint32_t frameAddress=0;
     uint32_t touchAddress=0;
     uint32_t nextFrame=0;
@@ -188,6 +190,7 @@ static int destinia_probe_impl(
         uint32_t touchAddress=0;
         std::unique_ptr<destinia::ArmImportRuntime> runtime;
         std::unique_ptr<destinia::NativeCombat> nativeCombat;
+        std::unique_ptr<destinia::NativeMonsters> nativeMonsters;
         {
             runtime=std::make_unique<destinia::ArmImportRuntime>(
                 uc, stubAddresses);
@@ -372,6 +375,25 @@ static int destinia_probe_impl(
                         static_cast<uint32_t>(base),runtimeError)) {
                     throw std::runtime_error(
                         "Falha no combate nativo: "+runtimeError);
+                }
+            }
+#if defined(DESTINIA_NATIVE_MONSTERS)
+            // Update 4: monstros e IA nativos (Monster_setAction,
+            // Monster_procSkill, Monster_procNewAction). DESLIGADO no
+            // build do iPhone ate o teste no iPhone provar igualdade de
+            // comportamento com o original; o workflow do dispositivo
+            // ainda NAO define DESTINIA_NATIVE_MONSTERS.
+            const bool nativeMonstersEnabled=true;
+#else
+            const bool nativeMonstersEnabled=
+                std::getenv("DESTINIA_FAST_MONSTERS")!=nullptr;
+#endif
+            if (nativeMonstersEnabled) {
+                nativeMonsters=std::make_unique<destinia::NativeMonsters>(uc);
+                if (!nativeMonsters->install(
+                        static_cast<uint32_t>(base),runtimeError)) {
+                    throw std::runtime_error(
+                        "Falha nos monstros nativos: "+runtimeError);
                 }
             }
 
@@ -692,6 +714,7 @@ static int destinia_probe_impl(
             game->uc=uc;
             game->runtime=std::move(runtime);
             game->nativeCombat=std::move(nativeCombat);
+            game->nativeMonsters=std::move(nativeMonsters);
             game->frameAddress=frameAddress;
             game->touchAddress=touchAddress;
             game->nextFrame=framesRendered;
