@@ -84,6 +84,7 @@
 @interface DestiniaCloudTelemetry : NSObject
 - (void)enqueue:(NSDictionary *)sample;
 - (void)flush;
+- (NSString *)shortCloudStatus;
 - (void)configureFrom:(UIViewController *)controller toggleLocal:(void (^)(void))toggle;
 @end
 
@@ -110,6 +111,26 @@
     }
     return self;
 }
+// Status curto para mostrar na tela sem abrir a janela de configuracao
+// (build 35, Fase 0). So pode ser chamado fora da fila interna (_queue).
+- (NSString *)shortCloudStatus {
+    __block NSString *result = nil;
+    dispatch_sync(_queue, ^{
+        if (!self->_endpoint.length || !self->_token.length) {
+            result = @"Nuvem: nao configurada";
+        } else if ([self->_status hasPrefix:@"Ultimo envio confirmado"] ||
+                   [self->_status hasPrefix:@"Conexao confirmada"]) {
+            result = @"Nuvem: ativa";
+        } else if ([self->_status hasPrefix:@"Falha de envio"]) {
+            result = @"Nuvem: falha - tentando de novo";
+        } else if ([self->_status isEqualToString:@"Desativado."]) {
+            result = @"Nuvem: desativada";
+        } else {
+            result = @"Nuvem: aguardando teste";
+        }
+    });
+    return result ?: @"Nuvem: nao configurada";
+}
 - (void)enqueue:(NSDictionary *)sample {
     dispatch_async(_queue,^{
         if (!self->_endpoint.length || !self->_token.length) return;
@@ -129,7 +150,7 @@
     NSArray *batch=[_samples copy];
     [_samples removeAllObjects];
     NSString *batchId=NSUUID.UUID.UUIDString;
-    NSDictionary *payload=@{@"token":_token,@"version":@"0.5.6",@"build":@33,@"session":_session,@"batch":batchId,@"samples":batch};
+    NSDictionary *payload=@{@"token":_token,@"version":@"0.5.7",@"build":@35,@"session":_session,@"batch":batchId,@"samples":batch};
     NSData *body=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) { [_samples addObjectsFromArray:batch]; return; }
     NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:url];
@@ -177,7 +198,7 @@
         [self showResult:@"URL invalida: use a URL HTTPS do Apps Script terminada em /exec e token de pelo menos 32 caracteres." from:controller toggle:toggle];return;
     }
     dispatch_async(_queue,^{
-        NSDictionary *payload=@{@"token":t,@"version":@"0.5.6",@"build":@33,@"session":self->_session,@"batch":NSUUID.UUID.UUIDString,@"samples":@[@{@"kind":@"sample",@"phase":@(-1),@"uptime_s":@(NSProcessInfo.processInfo.systemUptime)}]};
+        NSDictionary *payload=@{@"token":t,@"version":@"0.5.7",@"build":@35,@"session":self->_session,@"batch":NSUUID.UUID.UUIDString,@"samples":@[@{@"kind":@"sample",@"phase":@(-1),@"uptime_s":@(NSProcessInfo.processInfo.systemUptime)}]};
         NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:e]];
         request.HTTPMethod=@"POST";request.timeoutInterval=20;
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
