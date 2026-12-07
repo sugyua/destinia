@@ -331,7 +331,7 @@ jobs:
           /tmp/deep-telemetry-test
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_sound_test.cpp -o /tmp/destinia-sound-test
           /tmp/destinia-sound-test
-          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_safe_save_test.cpp -o /tmp/destinia-safe-save-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_safe_save_test.cpp ios/TCIProbe/DestiniaSafeSave.cpp -o /tmp/destinia-safe-save-test
           /tmp/destinia-safe-save-test
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_screens_test.cpp -o /tmp/destinia-screens-test
           /tmp/destinia-screens-test
