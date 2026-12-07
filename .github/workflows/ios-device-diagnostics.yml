@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           git init .
           git remote add origin https://github.com/sugyua/destinia.git
-          git fetch --depth 1 origin a679129c713b7fbd793c9d7a38b64ba6f4e1b004
+          git fetch --depth 1 origin ios/b35-fase0
           git checkout --detach FETCH_HEAD
           git rev-parse HEAD
 
@@ -305,7 +305,7 @@ jobs:
           /tmp/frame-pacing-test
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/stall_watchdog_test.cpp -o /tmp/stall-watchdog-test
           /tmp/stall-watchdog-test
-          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/deep_telemetry_test.cpp -o /tmp/deep-telemetry-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/deep-telemetry-test.cpp -o /tmp/deep-telemetry-test
           /tmp/deep-telemetry-test
       - name: Build TCIProbe IPA
         run: |
@@ -368,7 +368,7 @@ jobs:
             <key>CFBundleShortVersionString</key>
             <string>0.5.7</string>
             <key>CFBundleVersion</key>
-            <string>34</string>
+            <string>35</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
