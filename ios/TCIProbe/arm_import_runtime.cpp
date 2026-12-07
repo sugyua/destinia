@@ -30,6 +30,32 @@ const char *const kImplemented[] = {
     "fopen", "fclose", "fread", "fwrite", "fseek", "ftell", "remove",
     "sprintf"
 };
+
+// Tabelas da mistura "screen" RGB565 (build 35, Fase 0): o mesmo calculo
+// inteiro do desenho original, pre-computado. Troca varias multiplicacoes
+// por pixel por uma consulta a tabela, sem mudar nenhum resultado.
+constexpr std::array<std::array<uint16_t, 32>, 32> makeScreen5() {
+    std::array<std::array<uint16_t, 32>, 32> t{};
+    for (uint32_t d = 0; d < 32; ++d)
+        for (uint32_t src = 0; src < 32; ++src)
+            t[d][src] = static_cast<uint16_t>(31u - (((31u - d) * (31u - src)) >> 5));
+    return t;
+}
+constexpr std::array<std::array<uint16_t, 64>, 64> makeScreen6() {
+    std::array<std::array<uint16_t, 64>, 64> t{};
+    for (uint32_t d = 0; d < 64; ++d)
+        for (uint32_t src = 0; src < 64; ++src)
+            t[d][src] = static_cast<uint16_t>(63u - (((63u - d) * (63u - src)) >> 6));
+    return t;
+}
+constexpr auto kScreen5 = makeScreen5();
+constexpr auto kScreen6 = makeScreen6();
+inline uint16_t blendScreen16(uint16_t dstPixel, uint16_t color) {
+    const uint16_t r = kScreen5[dstPixel >> 11][color >> 11];
+    const uint16_t g = kScreen6[(dstPixel >> 5) & 63u][(color >> 5) & 63u];
+    const uint16_t b = kScreen5[dstPixel & 31u][color & 31u];
+    return static_cast<uint16_t>((r << 11) | (g << 5) | b);
+}
 }
 
 ArmImportRuntime::ArmImportRuntime(
@@ -1967,58 +1993,69 @@ void ArmImportRuntime::onFastDrawScreen16(
     const int32_t strideDstBytes = static_cast<int32_t>(strideDst) * 2;
     const uint16_t keyColor = static_cast<uint16_t>(key);
 
-    std::vector<uint8_t> rowIndices(width);
+    // Build 35 (Fase 0): le a imagem de origem em bloco quando as linhas sao
+    // contiguas (strideSrc == 0) e reutiliza o buffer entre chamadas, em vez
+    // de uma leitura do Unicorn por linha e uma alocacao por chamada.
+    const bool srcContiguous = (strideSrc == 0);
+    const size_t srcBytes = srcContiguous
+        ? static_cast<size_t>(width) * height : static_cast<size_t>(width);
+    if (rt->drawScreenScratch_.size() < srcBytes)
+        rt->drawScreenScratch_.resize(srcBytes);
+    if (srcContiguous &&
+        !rt->readBytes(src, rt->drawScreenScratch_.data(), srcBytes)) {
+        rt->fail("_Grp_drawScreen16: leitura da imagem falhou");
+        return;
+    }
+    // Destino contiguo no heap direto: aponta uma vez e indexa por linha,
+    // sem checar limites nem recalcular o ponteiro a cada pixel.
+    uint16_t *dstFlat = nullptr;
+    if (rt->hasDirectHeap_ && stepDstBytes == 2 && strideDstBytes == 0 &&
+        dst >= kHeapBase &&
+        static_cast<uint64_t>(dst) + static_cast<uint64_t>(width) * height * 2 <=
+            static_cast<uint64_t>(kHeapBase) + kHeapSize) {
+        dstFlat = reinterpret_cast<uint16_t *>(
+            rt->directHeap_.data() + (dst - kHeapBase));
+    }
     for (uint32_t y = 0; y < height; ++y) {
-        if (!rt->readBytes(src, rowIndices.data(), width)) {
-            rt->fail("_Grp_drawScreen16: leitura dos indices da linha falhou");
-            return;
+        const uint8_t *row = nullptr;
+        if (srcContiguous) {
+            row = rt->drawScreenScratch_.data() + static_cast<size_t>(y) * width;
+        } else {
+            if (!rt->readBytes(src, rt->drawScreenScratch_.data(), width)) {
+                rt->fail("_Grp_drawScreen16: leitura dos indices da linha falhou");
+                return;
+            }
+            row = rt->drawScreenScratch_.data();
         }
-        uint32_t curDst = dst;
-        for (uint32_t x = 0; x < width; ++x) {
-            const uint16_t color = palette[rowIndices[x]];
-            if (color != keyColor) {
-                uint16_t dstPixel = 0;
-                if (rt->hasDirectHeap_ && curDst >= kHeapBase &&
-                    (curDst + 2) <= (kHeapBase + kHeapSize)) {
-                    uint8_t *p = rt->directHeap_.data() + (curDst - kHeapBase);
-                    dstPixel = static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
-                    const uint32_t dstR = dstPixel >> 11;
-                    const uint32_t srcR = color >> 11;
-                    const uint32_t resR = 31u - (((31u - dstR) * (31u - srcR)) >> 5);
-
-                    const uint32_t dstG = (dstPixel >> 5) & 63u;
-                    const uint32_t srcG = (color >> 5) & 63u;
-                    const uint32_t resG = 63u - (((63u - dstG) * (63u - srcG)) >> 6);
-
-                    const uint32_t dstB = dstPixel & 31u;
-                    const uint32_t srcB = color & 31u;
-                    const uint32_t resB = 31u - (((31u - dstB) * (31u - srcB)) >> 5);
-
-                    const uint16_t blended = static_cast<uint16_t>(
-                        ((resR & 31u) << 11) | ((resG & 63u) << 5) | (resB & 31u));
-                    p[0] = static_cast<uint8_t>(blended);
-                    p[1] = static_cast<uint8_t>(blended >> 8);
-                } else {
-                    if (rt->readBytes(curDst, &dstPixel, 2)) {
-                        const uint32_t dstR = dstPixel >> 11;
-                        const uint32_t srcR = color >> 11;
-                        const uint32_t resR = 31u - (((31u - dstR) * (31u - srcR)) >> 5);
-
-                        const uint32_t dstG = (dstPixel >> 5) & 63u;
-                        const uint32_t srcG = (color >> 5) & 63u;
-                        const uint32_t resG = 63u - (((63u - dstG) * (63u - srcG)) >> 6);
-
-                        const uint32_t dstB = dstPixel & 31u;
-                        const uint32_t srcB = color & 31u;
-                        const uint32_t resB = 31u - (((31u - dstB) * (31u - srcB)) >> 5);
-
-                        const uint16_t blended = static_cast<uint16_t>(
-                            ((resR & 31u) << 11) | ((resG & 63u) << 5) | (resB & 31u));
-                        rt->writeBytes(curDst, &blended, 2);
+        if (dstFlat) {
+            uint16_t *dstRow = dstFlat + static_cast<size_t>(y) * width;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color == keyColor) continue;
+                dstRow[x] = blendScreen16(dstRow[x], color);
+            }
+        } else {
+            uint32_t curDst = dst;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color != keyColor) {
+                    uint16_t dstPixel = 0;
+                    if (rt->hasDirectHeap_ && curDst >= kHeapBase &&
+                        (curDst + 2) <= (kHeapBase + kHeapSize)) {
+                        uint8_t *p = rt->directHeap_.data() + (curDst - kHeapBase);
+                        dstPixel = static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+                        const uint16_t blended = blendScreen16(dstPixel, color);
+                        p[0] = static_cast<uint8_t>(blended);
+                        p[1] = static_cast<uint8_t>(blended >> 8);
+                    } else {
+                        if (rt->readBytes(curDst, &dstPixel, 2)) {
+                            const uint16_t blended = blendScreen16(dstPixel, color);
+                            rt->writeBytes(curDst, &blended, 2);
+                        }
                     }
                 }
+                curDst = static_cast<uint32_t>(static_cast<int32_t>(curDst) + stepDstBytes);
             }
-            curDst = static_cast<uint32_t>(static_cast<int32_t>(curDst) + stepDstBytes);
         }
         src = static_cast<uint32_t>(static_cast<int32_t>(src) + static_cast<int32_t>(width) + static_cast<int32_t>(strideSrc));
         dst = static_cast<uint32_t>(static_cast<int32_t>(dst) + static_cast<int32_t>(width) * stepDstBytes + strideDstBytes);
@@ -2104,59 +2141,64 @@ void ArmImportRuntime::onFastDrawAlpScreen16(
     const uint16_t keyColor = static_cast<uint16_t>(key);
     constexpr uint32_t alphaMask = 0x07e0f81fu;
 
-    std::vector<uint8_t> rowIndices(width);
+    // Build 35 (Fase 0): mesma otimizacao do _Grp_drawScreen16: leitura da
+    // origem em bloco quando as linhas sao contiguas e buffer reutilizado.
+    const bool srcContiguous = (strideSrc == 0);
+    const size_t srcBytes = srcContiguous
+        ? static_cast<size_t>(width) * height : static_cast<size_t>(width);
+    if (rt->drawScreenScratch_.size() < srcBytes)
+        rt->drawScreenScratch_.resize(srcBytes);
+    if (srcContiguous &&
+        !rt->readBytes(src, rt->drawScreenScratch_.data(), srcBytes)) {
+        rt->fail("_Grp_drawAlpScreen16: leitura da imagem falhou");
+        return;
+    }
+    // Destino contiguo no heap direto: aponta uma vez e indexa por linha.
+    uint16_t *dstFlat = nullptr;
+    if (rt->hasDirectHeap_ && stepDstBytes == 2 && strideDstBytes == 0 &&
+        dst >= kHeapBase &&
+        static_cast<uint64_t>(dst) + static_cast<uint64_t>(width) * height * 2 <=
+            static_cast<uint64_t>(kHeapBase) + kHeapSize) {
+        dstFlat = reinterpret_cast<uint16_t *>(
+            rt->directHeap_.data() + (dst - kHeapBase));
+    }
     for (uint32_t y = 0; y < height; ++y) {
-        if (!rt->readBytes(src, rowIndices.data(), width)) {
-            rt->fail("_Grp_drawAlpScreen16: leitura dos indices da linha falhou");
-            return;
+        const uint8_t *row = nullptr;
+        if (srcContiguous) {
+            row = rt->drawScreenScratch_.data() + static_cast<size_t>(y) * width;
+        } else {
+            if (!rt->readBytes(src, rt->drawScreenScratch_.data(), width)) {
+                rt->fail("_Grp_drawAlpScreen16: leitura dos indices da linha falhou");
+                return;
+            }
+            row = rt->drawScreenScratch_.data();
         }
-        uint32_t curDst = dst;
-        for (uint32_t x = 0; x < width; ++x) {
-            const uint16_t color = palette[rowIndices[x]];
-            if (color != keyColor) {
-                uint16_t dstPixel = 0;
-                if (rt->hasDirectHeap_ && curDst >= kHeapBase &&
-                    (curDst + 2) <= (kHeapBase + kHeapSize)) {
-                    uint8_t *p = rt->directHeap_.data() + (curDst - kHeapBase);
-                    dstPixel = static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
-                    const uint32_t dstR = dstPixel >> 11;
-                    const uint32_t srcR = color >> 11;
-                    const uint32_t resR = 31u - (((31u - dstR) * (31u - srcR)) >> 5);
-
-                    const uint32_t dstG = (dstPixel >> 5) & 63u;
-                    const uint32_t srcG = (color >> 5) & 63u;
-                    const uint32_t resG = 63u - (((63u - dstG) * (63u - srcG)) >> 6);
-
-                    const uint32_t dstB = dstPixel & 31u;
-                    const uint32_t srcB = color & 31u;
-                    const uint32_t resB = 31u - (((31u - dstB) * (31u - srcB)) >> 5);
-
-                    const uint32_t blended = ((resR & 31u) << 11) | ((resG & 63u) << 5) | (resB & 31u);
-                    const uint32_t a = (dstPixel | (dstPixel << 16)) & alphaMask;
-                    const uint32_t b = (blended | (blended << 16)) & alphaMask;
-                    const uint32_t prod = static_cast<uint32_t>(static_cast<uint64_t>(a - b) * alpha);
-                    int32_t signedProd = 0;
-                    std::memcpy(&signedProd, &prod, sizeof(prod));
-                    const uint32_t mixed = (b + static_cast<uint32_t>(signedProd >> 4)) & alphaMask;
-                    const uint16_t finalColor = static_cast<uint16_t>(mixed | (mixed >> 16));
-
-                    p[0] = static_cast<uint8_t>(finalColor);
-                    p[1] = static_cast<uint8_t>(finalColor >> 8);
-                } else {
-                    if (rt->readBytes(curDst, &dstPixel, 2)) {
-                        const uint32_t dstR = dstPixel >> 11;
-                        const uint32_t srcR = color >> 11;
-                        const uint32_t resR = 31u - (((31u - dstR) * (31u - srcR)) >> 5);
-
-                        const uint32_t dstG = (dstPixel >> 5) & 63u;
-                        const uint32_t srcG = (color >> 5) & 63u;
-                        const uint32_t resG = 63u - (((63u - dstG) * (63u - srcG)) >> 6);
-
-                        const uint32_t dstB = dstPixel & 31u;
-                        const uint32_t srcB = color & 31u;
-                        const uint32_t resB = 31u - (((31u - dstB) * (31u - srcB)) >> 5);
-
-                        const uint32_t blended = ((resR & 31u) << 11) | ((resG & 63u) << 5) | (resB & 31u);
+        if (dstFlat) {
+            uint16_t *dstRow = dstFlat + static_cast<size_t>(y) * width;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color == keyColor) continue;
+                const uint16_t dstPixel = dstRow[x];
+                const uint16_t blended = blendScreen16(dstPixel, color);
+                const uint32_t a = (dstPixel | (dstPixel << 16)) & alphaMask;
+                const uint32_t b = (blended | (blended << 16)) & alphaMask;
+                const uint32_t prod = static_cast<uint32_t>(static_cast<uint64_t>(a - b) * alpha);
+                int32_t signedProd = 0;
+                std::memcpy(&signedProd, &prod, sizeof(prod));
+                const uint32_t mixed = (b + static_cast<uint32_t>(signedProd >> 4)) & alphaMask;
+                dstRow[x] = static_cast<uint16_t>(mixed | (mixed >> 16));
+            }
+        } else {
+            uint32_t curDst = dst;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color != keyColor) {
+                    uint16_t dstPixel = 0;
+                    if (rt->hasDirectHeap_ && curDst >= kHeapBase &&
+                        (curDst + 2) <= (kHeapBase + kHeapSize)) {
+                        uint8_t *p = rt->directHeap_.data() + (curDst - kHeapBase);
+                        dstPixel = static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+                        const uint16_t blended = blendScreen16(dstPixel, color);
                         const uint32_t a = (dstPixel | (dstPixel << 16)) & alphaMask;
                         const uint32_t b = (blended | (blended << 16)) & alphaMask;
                         const uint32_t prod = static_cast<uint32_t>(static_cast<uint64_t>(a - b) * alpha);
@@ -2164,12 +2206,24 @@ void ArmImportRuntime::onFastDrawAlpScreen16(
                         std::memcpy(&signedProd, &prod, sizeof(prod));
                         const uint32_t mixed = (b + static_cast<uint32_t>(signedProd >> 4)) & alphaMask;
                         const uint16_t finalColor = static_cast<uint16_t>(mixed | (mixed >> 16));
-
-                        rt->writeBytes(curDst, &finalColor, 2);
+                        p[0] = static_cast<uint8_t>(finalColor);
+                        p[1] = static_cast<uint8_t>(finalColor >> 8);
+                    } else {
+                        if (rt->readBytes(curDst, &dstPixel, 2)) {
+                            const uint16_t blended = blendScreen16(dstPixel, color);
+                            const uint32_t a = (dstPixel | (dstPixel << 16)) & alphaMask;
+                            const uint32_t b = (blended | (blended << 16)) & alphaMask;
+                            const uint32_t prod = static_cast<uint32_t>(static_cast<uint64_t>(a - b) * alpha);
+                            int32_t signedProd = 0;
+                            std::memcpy(&signedProd, &prod, sizeof(prod));
+                            const uint32_t mixed = (b + static_cast<uint32_t>(signedProd >> 4)) & alphaMask;
+                            const uint16_t finalColor = static_cast<uint16_t>(mixed | (mixed >> 16));
+                            rt->writeBytes(curDst, &finalColor, 2);
+                        }
                     }
                 }
+                curDst = static_cast<uint32_t>(static_cast<int32_t>(curDst) + stepDstBytes);
             }
-            curDst = static_cast<uint32_t>(static_cast<int32_t>(curDst) + stepDstBytes);
         }
         src = static_cast<uint32_t>(static_cast<int32_t>(src) + static_cast<int32_t>(width) + static_cast<int32_t>(strideSrc));
         dst = static_cast<uint32_t>(static_cast<int32_t>(dst) + static_cast<int32_t>(width) * stepDstBytes + strideDstBytes);
