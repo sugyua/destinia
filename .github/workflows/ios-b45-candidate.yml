@@ -1,0 +1,518 @@
+name: Destinia iOS Build 45 experimental
+on:
+  push:
+    branches: [codex/ios-b45-u4-staging]
+    paths:
+      - 'ios/TCIProbe/**'
+      - '.github/workflows/ios-b45-candidate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: destinia-b45-candidate
+  cancel-in-progress: true
+
+jobs:
+  ios-diagnostics:
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout Destinia
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin https://github.com/sugyua/destinia.git
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD
+
+      - name: Audit Android game version and Windows-mod parity
+        run: |
+          python3 ios/tools/audit_game_source.py /tmp/destinia-game-source.json
+
+
+      - name: Check Xcode and iOS SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Check ARM64 iOS compiler
+        run: |
+          cat > /tmp/ios_check.c <<'EOF'
+          int destinia_ios_check(void) {
+              return 42;
+          }
+          EOF
+
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -target arm64-apple-ios15.0 \
+            -c /tmp/ios_check.c \
+            -o /tmp/ios_check.o
+
+          file /tmp/ios_check.o
+
+      - name: Check build tools
+        run: |
+          cmake --version
+          xcodebuild -showsdks
+
+      - name: Download libffi 3.4.6
+        run: |
+          curl -fL https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz -o /tmp/libffi.tar.gz
+          tar -xzf /tmp/libffi.tar.gz -C /tmp
+
+      - name: Configure libffi for iOS ARM64
+        run: |
+          cd /tmp/libffi-3.4.6
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          export CC="$(xcrun --sdk iphoneos --find clang)"
+          export CFLAGS="-target arm64-apple-ios15.0 -isysroot $SDK"
+          export LDFLAGS="-target arm64-apple-ios15.0 -isysroot $SDK"
+
+          ./configure \
+            --host=aarch64-apple-darwin \
+            --build="$(./config.guess)" \
+            --disable-shared \
+            --enable-static \
+            --disable-multi-os-directory
+
+      - name: Disable libffi CFI for diagnostic build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("/tmp/libffi-3.4.6/include/ffi_cfi.h")
+          s = p.read_text()
+          old = "#ifdef HAVE_AS_CFI_PSEUDO_OP"
+          assert s.count(old) == 1
+          s = s.replace(old, "#if 0 /* diagnostic: disable CFI */")
+          p.write_text(s)
+          print("CFI disabled for diagnostic build")
+          PY
+      - name: Compile libffi
+        run: |
+          cd /tmp/libffi-3.4.6
+          make -j2
+
+      - name: Inspect libffi
+        run: |
+          cd /tmp/libffi-3.4.6
+          LIB=$(find . -name libffi.a -print -quit)
+          test -n "$LIB"
+          xcrun lipo -info "$LIB"
+          xcrun ar -t "$LIB" | head -20
+
+      - name: Clone Unicorn TCI
+        run: |
+          git clone --depth 1 https://github.com/1rhino2/unicorn-tci.git /tmp/unicorn-tci
+          git -C /tmp/unicorn-tci rev-parse HEAD
+
+      - name: Build Unicorn TCI for iOS ARM64
+        run: |
+          set -eux
+          export ARCHFLAGS="-arch arm64"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cmake -S /tmp/unicorn-tci/unicorn-engine-sys-tci \
+            -B /tmp/unicorn-tci-ios-build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT="$SDK" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DUNICORN_ARCH=arm \
+            -DUNICORN_INTERPRETER=ON \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DUNICORN_BUILD_TESTS=OFF \
+            -DUNICORN_INSTALL=OFF
+          cmake --build /tmp/unicorn-tci-ios-build --target unicorn --parallel 2
+
+      - name: Inspect Unicorn TCI library
+        run: |
+          set -eux
+          for NAME in libunicorn-static.a libunicorn-common.a libarm-softmmu.a; do
+            LIB="/tmp/unicorn-tci-ios-build/$NAME"
+            test -f "$LIB"
+            file "$LIB"
+            xcrun lipo -info "$LIB"
+            xcrun ar -t "$LIB" | sed -n '1,10p'
+          done
+
+      - name: Run ARM32 TCI smoke test on macOS
+        run: |
+          set -eux
+
+          export ARCHFLAGS="-arch arm64"
+
+          cmake -S /tmp/unicorn-tci/unicorn-engine-sys-tci \
+            -B /tmp/unicorn-tci-macos-build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DUNICORN_ARCH=arm \
+            -DUNICORN_INTERPRETER=ON \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DUNICORN_BUILD_TESTS=OFF \
+            -DUNICORN_INSTALL=OFF
+
+          cmake --build /tmp/unicorn-tci-macos-build \
+            --target unicorn --parallel 2
+
+          cat > /tmp/uc_tci_smoke.c <<'EOF'
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <unicorn/unicorn.h>
+
+          #define CHECK(expr) do { \
+              uc_err e = (expr); \
+              if (e != UC_ERR_OK) { \
+                  fprintf(stderr, "%s: %s\n", #expr, uc_strerror(e)); \
+                  return 1; \
+              } \
+          } while (0)
+
+          int main(void) {
+              uc_engine *uc = NULL;
+              const uint8_t code[] = {0x2a, 0x00, 0xa0, 0xe3};
+              uint32_t r0 = 0;
+
+              CHECK(uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc));
+              CHECK(uc_mem_map(uc, 0x1000, 0x1000, UC_PROT_ALL));
+              CHECK(uc_mem_write(uc, 0x1000, code, sizeof(code)));
+              CHECK(uc_emu_start(uc, 0x1000, 0x1004, 0, 0));
+              CHECK(uc_reg_read(uc, UC_ARM_REG_R0, &r0));
+
+              printf("ARM32 TCI RESULT: %u\n", r0);
+              uc_close(uc);
+
+              return r0 == 42 ? 0 : 1;
+          }
+          EOF
+
+          clang \
+            -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
+            /tmp/uc_tci_smoke.c \
+            /tmp/unicorn-tci-macos-build/libunicorn-static.a \
+            /tmp/unicorn-tci-macos-build/libarm-softmmu.a \
+            /tmp/unicorn-tci-macos-build/libunicorn-common.a \
+            -lm -lpthread \
+            -o /tmp/uc_tci_smoke
+
+          /tmp/uc_tci_smoke
+
+      - name: Link Unicorn TCI into iOS ARM64 executable
+        run: |
+          set -eux
+
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+
+          xcrun --sdk iphoneos clang \
+            -target arm64-apple-ios15.0 \
+            -isysroot "$SDK" \
+            -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
+            /tmp/uc_tci_smoke.c \
+            /tmp/unicorn-tci-ios-build/libunicorn-static.a \
+            /tmp/unicorn-tci-ios-build/libarm-softmmu.a \
+            /tmp/unicorn-tci-ios-build/libunicorn-common.a \
+            -lm -lpthread \
+            -o /tmp/uc_tci_ios_link
+
+          file /tmp/uc_tci_ios_link
+          xcrun lipo -info /tmp/uc_tci_ios_link
+          xcrun vtool -show-build /tmp/uc_tci_ios_link
+
+      - name: List Destinia unresolved imports
+        run: |
+          set -eux
+
+          cat > /tmp/list_destinia_imports.cpp <<'EOF'
+          #include "common/elf_image.h"
+          #include <fstream>
+          #include <iostream>
+          #include <iterator>
+          #include <set>
+          #include <vector>
+
+          int main() {
+              std::ifstream f(
+                  "game/lib/armeabi/libdestinia_jni.so",
+                  std::ios::binary);
+
+              if (!f) return 1;
+
+              std::vector<uint8_t> data(
+                  (std::istreambuf_iterator<char>(f)),
+                  std::istreambuf_iterator<char>());
+
+              destinia::ArmElfImage elf;
+              elf.parse(data);
+
+              std::set<std::string> names;
+
+              for (const auto &r : elf.relocations) {
+                  if (r.type != 2 && r.type != 21 && r.type != 22)
+                      continue;
+
+                  const auto &sym = elf.symbols.at(r.symbol);
+
+                  if (sym.shndx == 0)
+                      names.insert(elf.names.at(r.symbol));
+              }
+
+              std::cout << "=== IMPORTS PENDENTES ===\n";
+
+              for (const auto &name : names)
+                  std::cout << name << "\n";
+
+              std::cout << "TOTAL: " << names.size() << "\n";
+
+              return 0;
+          }
+          EOF
+
+          clang++ -std=c++17 -iquote . \
+            /tmp/list_destinia_imports.cpp \
+            -o /tmp/list_destinia_imports
+
+          /tmp/list_destinia_imports
+      - name: Verify live original ARM monster animation versus native hook
+        run: |
+          set -eux
+          clang++ -std=c++17 -O2 \
+            -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
+            ios/TCIProbe/monster_leaf_live_test.cpp \
+            ios/TCIProbe/destinia_monsters.cpp \
+            ios/TCIProbe/destinia_monsters_hook.cpp \
+            /tmp/unicorn-tci-macos-build/libunicorn-static.a \
+            /tmp/unicorn-tci-macos-build/libarm-softmmu.a \
+            /tmp/unicorn-tci-macos-build/libunicorn-common.a \
+            -lm -lpthread -o /tmp/monster-leaf-live-test
+          /tmp/monster-leaf-live-test game/lib/armeabi/libdestinia_jni.so
+
+      - name: Regression test original Destinia ARM32 loader on macOS
+        run: |
+          set -eux
+
+          clang++ -std=c++17 -O2 \
+            -DDESTINIA_NATIVE_SOUND=0 \
+            -DDESTINIA_NATIVE_SAFE_SAVE=0 \
+            -DDESTINIA_BUILD45_LEAF=1 \
+            -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
+            ios/TCIProbe/probe_host_test.cpp \
+            ios/TCIProbe/elf_probe.cpp \
+            ios/TCIProbe/arm_import_runtime.cpp \
+            ios/TCIProbe/destinia_combat.cpp \
+            ios/TCIProbe/destinia_combat_hook.cpp \
+            ios/TCIProbe/destinia_monsters.cpp \
+            ios/TCIProbe/destinia_monsters_hook.cpp \
+            ios/TCIProbe/destinia_combat_u3.cpp \
+            ios/TCIProbe/destinia_combat_hook_u3.cpp \
+            /tmp/unicorn-tci-macos-build/libunicorn-static.a \
+            /tmp/unicorn-tci-macos-build/libarm-softmmu.a \
+            /tmp/unicorn-tci-macos-build/libunicorn-common.a \
+            -lm -lpthread \
+            -o /tmp/destinia_probe_host_test
+
+          /tmp/destinia_probe_host_test \
+            game/lib/armeabi/libdestinia_jni.so
+
+      - name: Test diagnostic report buffer and frame pacing
+        run: |
+          set -euo pipefail
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/diagnostic_log_test.cpp -o /tmp/diagnostic-log-test
+          /tmp/diagnostic-log-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/frame_pacing_test.cpp -o /tmp/frame-pacing-test
+          /tmp/frame-pacing-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/stall_watchdog_test.cpp -o /tmp/stall-watchdog-test
+          /tmp/stall-watchdog-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/deep-telemetry-test.cpp -o /tmp/deep-telemetry-test
+          /tmp/deep-telemetry-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_sound_test.cpp -o /tmp/destinia-sound-test
+          /tmp/destinia-sound-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_safe_save_test.cpp ios/TCIProbe/DestiniaSafeSave.cpp -o /tmp/destinia-safe-save-test
+          /tmp/destinia-safe-save-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_screens_test.cpp -o /tmp/destinia-screens-test
+          /tmp/destinia-screens-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_screenfx_test.cpp -o /tmp/destinia-screenfx-test
+          /tmp/destinia-screenfx-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_single_mode_test.cpp -o /tmp/destinia-single-mode-test
+          /tmp/destinia-single-mode-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_combat_test.cpp ios/TCIProbe/destinia_combat.cpp -o /tmp/destinia-combat-test
+          /tmp/destinia-combat-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_combat_u3_test.cpp ios/TCIProbe/destinia_combat_u3.cpp ios/TCIProbe/destinia_combat.cpp -o /tmp/destinia-combat-u3-test
+          /tmp/destinia-combat-u3-test ios/TCIProbe/test_vectors_u3.txt
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_crashlog_test.cpp ios/TCIProbe/DestiniaCrashLog.cpp -o /tmp/destinia-crashlog-test
+          /tmp/destinia-crashlog-test
+      - name: Convert sound effects OGG to M4A (AVAudioPlayer cannot decode OGG)
+        run: |
+          set -eux
+          # ffmpeg NAO vem pre-instalado na imagem macos-15 do GitHub Actions
+          # (conferido no README oficial da imagem actions/runner-images em
+          # 2026-12-07: nao ha 'ffmpeg' na lista de software instalado).
+          # Homebrew vem pre-instalado, entao o caminho confiavel e instalar
+          # o ffmpeg por ele (bottle, ~1-2 min). afconvert nao serve: o Core
+          # Audio do macOS tambem nao decodifica OGG Vorbis.
+          command -v ffmpeg || brew install ffmpeg
+          ffmpeg -version | head -1
+          STAGE="/tmp/destinia-raw-m4a"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -R game/res/raw/. "$STAGE/"
+          for f in "$STAGE"/eff*.ogg; do
+            ffmpeg -y -v error -i "$f" -c:a aac -b:a 96k "${f%.ogg}.m4a"
+            rm "$f"
+          done
+          test "$(find "$STAGE" -maxdepth 1 -name 'eff*.m4a' | wc -l)" -eq 27
+          test "$(find "$STAGE" -maxdepth 1 -name '*.ogg' | wc -l)" -eq 0
+          test "$(find "$STAGE" -maxdepth 1 -name 'bg*.mp3' | wc -l)" -eq 8
+          du -sh "$STAGE"
+
+      - name: Build TCIProbe IPA
+        run: |
+          set -eux
+
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          ROOT="/tmp/tci-probe-package"
+          APP="$ROOT/Payload/TCIProbe.app"
+
+          mkdir -p "$APP" "$APP/res"
+          cp game/lib/armeabi/libdestinia_jni.so "$APP/libdestinia_jni.so"
+          cp /tmp/destinia-game-source.json "$APP/GameSource.json"
+          cp -R game/assets "$APP/assets"
+          # Sons: entram os .m4a convertidos no passo anterior + bg*.mp3.
+          # Os .ogg originais do repo ficam fora do IPA.
+          cp -R /tmp/destinia-raw-m4a "$APP/res/raw"
+          test "$(find "$APP/res/raw" -maxdepth 1 -name 'eff*.m4a' | wc -l)" -eq 27
+          test "$(find "$APP/res/raw" -maxdepth 1 -name '*.ogg' | wc -l)" -eq 0
+          test "$(find "$APP/res/raw" -maxdepth 1 -name 'bg*.mp3' | wc -l)" -eq 8
+          cp ios/AppIcons/*.png "$APP/"
+
+          xcrun --sdk iphoneos clang++ \
+            -target arm64-apple-ios15.0 \
+            -isysroot "$SDK" \
+            -fobjc-arc \
+            -O3 \
+            -DDESTINIA_NATIVE_GFX=1 \
+            -DDESTINIA_NATIVE_HEAP=1 \
+            -DDESTINIA_NATIVE_ALPHA=1 \
+            -DDESTINIA_NATIVE_DODGE=1 \
+            -DDESTINIA_NATIVE_SIMPLECLIP=1 \
+            -DDESTINIA_NATIVE_PXLMULTIPLY=1 \
+            -DDESTINIA_NATIVE_SCREEN=1 \
+            -DDESTINIA_STALL_DIAGNOSTICS=1 \
+            -DDESTINIA_NATIVE_SINGLE_MODE=1 \
+            -DDESTINIA_NATIVE_COMBAT_U3=1 \
+            -DDESTINIA_BUILD45_LEAF=1 \
+            -std=c++17 \
+            -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
+            ios/TCIProbe/main.mm \
+            ios/TCIProbe/elf_probe.cpp \
+            ios/TCIProbe/arm_import_runtime.cpp \
+            ios/TCIProbe/destinia_combat.cpp \
+            ios/TCIProbe/destinia_combat_hook.cpp \
+            ios/TCIProbe/destinia_monsters.cpp \
+            ios/TCIProbe/destinia_monsters_hook.cpp \
+            ios/TCIProbe/destinia_combat_u3.cpp \
+            ios/TCIProbe/destinia_combat_hook_u3.cpp \
+            ios/TCIProbe/DestiniaSound.mm \
+            ios/TCIProbe/DestiniaSafeSave.cpp \
+            ios/TCIProbe/DestiniaScreens.mm \
+            ios/TCIProbe/DestiniaCloudTelemetry.mm \
+            ios/TCIProbe/DestiniaCrashLog.cpp \
+            ios/TCIProbe/DestiniaCrashLog.mm \
+            /tmp/unicorn-tci-ios-build/libunicorn-static.a \
+            /tmp/unicorn-tci-ios-build/libarm-softmmu.a \
+            /tmp/unicorn-tci-ios-build/libunicorn-common.a \
+            -framework AVFoundation \
+            -framework UIKit \
+            -framework Foundation \
+            -framework CoreGraphics \
+            -framework GameController \
+            -lm -lpthread \
+            -o "$APP/TCIProbe"
+
+          cat > "$APP/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleIdentifier</key>
+            <string>com.destinia.tcidiagnostic</string>
+            <key>CFBundleName</key>
+            <string>TCIProbe</string>
+            <key>CFBundleDisplayName</key>
+            <string>Destinia</string>
+            <key>CFBundleExecutable</key>
+            <string>TCIProbe</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>0.5.7.45</string>
+            <key>CFBundleVersion</key>
+            <string>45</string>
+            <key>NSCameraUsageDescription</key>
+            <string>Escanear o QR de configuracao da telemetria Destinia.</string>
+            <key>MinimumOSVersion</key>
+            <string>15.0</string>
+            <key>LSRequiresIPhoneOS</key>
+            <true/>
+            <key>UISupportedInterfaceOrientations</key>
+            <array>
+              <string>UIInterfaceOrientationLandscapeLeft</string>
+              <string>UIInterfaceOrientationLandscapeRight</string>
+            </array>
+            <key>UIDeviceFamily</key>
+            <array><integer>1</integer></array>
+            <key>UILaunchScreen</key>
+            <dict/>
+            <key>CFBundleIcons</key>
+            <dict>
+              <key>CFBundlePrimaryIcon</key>
+              <dict>
+                <key>CFBundleIconFiles</key>
+                <array>
+                  <string>AppIcon20x20</string>
+                  <string>AppIcon29x29</string>
+                  <string>AppIcon40x40</string>
+                  <string>AppIcon60x60</string>
+                </array>
+                <key>CFBundleIconName</key>
+                <string>AppIcon</string>
+              </dict>
+            </dict>
+            <key>CFBundleIconFiles</key>
+            <array>
+              <string>AppIcon20x20</string>
+              <string>AppIcon29x29</string>
+              <string>AppIcon40x40</string>
+              <string>AppIcon60x60</string>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+
+          test -s "$APP/libdestinia_jni.so"
+          test -s "$APP/GameSource.json"
+          test -d "$APP/assets"
+          test -s "$APP/assets/0_en.ddt"
+          plutil -lint "$APP/Info.plist"
+          file "$APP/TCIProbe"
+          xcrun vtool -show-build "$APP/TCIProbe"
+
+          cd "$ROOT"
+          zip -qry /tmp/TCIProbe-unsigned.ipa Payload
+
+          unzip -tq /tmp/TCIProbe-unsigned.ipa
+          shasum -a 256 /tmp/TCIProbe-unsigned.ipa
+          unzip -l /tmp/TCIProbe-unsigned.ipa
+
+      - name: Upload TCIProbe IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Destinia-iOS-B45-experimental
+          path: /tmp/TCIProbe-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
