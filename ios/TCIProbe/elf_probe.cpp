@@ -2,6 +2,9 @@
 #include "arm_import_runtime.h"
 #include "destinia_combat_hook.h"
 #include "destinia_combat_hook_u3.h"
+#if defined(DESTINIA_BUILD45_LEAF)
+#include "destinia_monsters_hook.h"
+#endif
 #include <unicorn/unicorn.h>
 #include <cstdio>
 #include <cstring>
@@ -28,6 +31,9 @@ struct ActiveGame {
     std::unique_ptr<destinia::ArmImportRuntime> runtime;
     std::unique_ptr<destinia::NativeCombat> nativeCombat;
     std::unique_ptr<destinia::NativeCombatU3> nativeCombatU3;
+#if defined(DESTINIA_BUILD45_LEAF)
+    std::unique_ptr<destinia::NativeMonsters> nativeMonsters;
+#endif
     uint32_t frameAddress=0;
     uint32_t touchAddress=0;
     uint32_t nextFrame=0;
@@ -191,6 +197,9 @@ static int destinia_probe_impl(
         std::unique_ptr<destinia::ArmImportRuntime> runtime;
         std::unique_ptr<destinia::NativeCombat> nativeCombat;
         std::unique_ptr<destinia::NativeCombatU3> nativeCombatU3;
+#if defined(DESTINIA_BUILD45_LEAF)
+    std::unique_ptr<destinia::NativeMonsters> nativeMonsters;
+#endif
         {
             runtime=std::make_unique<destinia::ArmImportRuntime>(
                 uc, stubAddresses);
@@ -400,6 +409,12 @@ static int destinia_probe_impl(
                 }
             }
 
+#if defined(DESTINIA_BUILD45_LEAF)
+            nativeMonsters=std::make_unique<destinia::NativeMonsters>(uc);
+            if (!nativeMonsters->install(static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error("Falha U4 leaf: "+runtimeError);
+            }
+#endif
             uint32_t originalAddress=0;
             for (size_t i=0; i<image.symbols.size(); ++i) {
                 if (image.symbols[i].shndx != 0 &&
@@ -718,6 +733,9 @@ static int destinia_probe_impl(
             game->runtime=std::move(runtime);
             game->nativeCombat=std::move(nativeCombat);
             game->nativeCombatU3=std::move(nativeCombatU3);
+#if defined(DESTINIA_BUILD45_LEAF)
+            game->nativeMonsters=std::move(nativeMonsters);
+#endif
             game->frameAddress=frameAddress;
             game->touchAddress=touchAddress;
             game->nextFrame=framesRendered;
