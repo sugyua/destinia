@@ -192,7 +192,7 @@ struct TestGuest {
 
     void bind(CombatGameU3 &game) {
         g = &game;
-        calls.monsterSetAction = [this](CombatMonsterU3 &mon, int32_t action,
+        calls.monsterSetAction = [](CombatMonsterU3 &mon, int32_t action,
                                         int32_t param) {
             mon.base.field34 = static_cast<int16_t>(action);
             mon.field48 = static_cast<uint32_t>(param);
@@ -201,14 +201,14 @@ struct TestGuest {
             mon.targetX42 = g->base.field4890;
             mon.targetY44 = static_cast<int16_t>(g->base.field4892);
         };
-        calls.monsterProcNewAction = [this](CombatMonsterU3 &mon, int32_t dx,
+        calls.monsterProcNewAction = [](CombatMonsterU3 &mon, int32_t dx,
                                             int32_t dy) {
             (void)dx;
             (void)dy;
             mon.base.field34 = 0;
             mon.field48 = 0;
         };
-        calls.monsterProcSkill = [this](CombatMonsterU3 &mon) { (void)mon; };
+        calls.monsterProcSkill = [](CombatMonsterU3 &mon) { (void)mon; };
         calls.calcHeroStat = []() {};
         calls.setHeroAction = [](int32_t action, int32_t dir) {
             (void)action;
