@@ -104,7 +104,7 @@ int monsterSetAction(MonsterGame &, MonsterState &mon, int action,
     //    dir; senao, se acao == 3, quadro++ de novo.
     //  - tipo 100-199: quadro = acao; se acao == 3: tipo 101 usa
     //    2 (dir 2), 4 (dir 3) ou 3 ([0x48] = dir); demais usam 2.
-    //  - tipo 200-299: [0x48] = 0; remapeia a acao ANTES de guardar:
+    //  - tipo 200-299: [0x48] = 1 para acao <= 87 e dir 1; senao 0; remapeia a acao ANTES de guardar:
     //    1 -> quadro 12, acao 3; 2 -> 24, acao 6; 3 -> 20, acao 5;
     //    0 -> quadro 8; 4..87 -> quadro acao*4; > 87 -> quadro acao.
     //    Se acao (remapeada) <= 87 e dir != 1, quadro += dir.
@@ -146,7 +146,7 @@ int monsterSetAction(MonsterGame &, MonsterState &mon, int action,
             }
         }
     } else if (t <= 299) {
-        mon.dirH = 0;
+        mon.dirH = (action <= 87 && dir == 1);
         int frame;
         if (action == 1) {
             frame = 12;
