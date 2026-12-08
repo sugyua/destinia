@@ -74,6 +74,7 @@ void monsterSetActionD(MonsterState &mon, int action, int dir) {
 }
 
 bool MonsterGame::mapCheck(int x, int y) const {
+    if (mapCheckProvider) return mapCheckProvider(mapCheckContext, x, y);
     for (const auto &p : mapCheckFree) {
         if (p.first == x && p.second == y) return true;
     }

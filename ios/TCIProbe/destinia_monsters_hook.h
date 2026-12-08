@@ -84,6 +84,9 @@ private:
     // acoes net veem netSkillVal = 0 e o Diablo ve mapWidth = 0).
     bool resolvePointers();
     bool loadGame(MonsterGame &g);
+    bool readMapCollision(int x, int y);
+    static bool mapCollisionProvider(void *context, int x, int y);
+    bool mapReadFailed_ = false;
     bool storeGame(const MonsterGame &g);
     bool loadMonster(uint32_t addr, MonsterState &m);
     bool storeMonster(uint32_t addr, const MonsterState &m);

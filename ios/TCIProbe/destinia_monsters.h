@@ -142,6 +142,9 @@ struct MonsterGame {
     // Stub de GameCanvas_mapCheck: pontos (x, y) considerados livres.
     // mapCheck devolve != 0 (livre) quando o ponto esta na lista.
     std::vector<std::pair<int16_t, int16_t>> mapCheckFree;
+    // Optional live collision provider; borrowed context valid for this call.
+    bool (*mapCheckProvider)(void *, int, int) = nullptr;
+    void *mapCheckContext = nullptr;
     bool mapCheck(int x, int y) const;
 
     // Tabela de skills do monstro (Game+0x4a70, 91 bytes = 13 x 7) e

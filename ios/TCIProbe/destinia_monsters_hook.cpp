@@ -64,7 +64,9 @@ constexpr uint32_t kGameSkillFxOff = 0x253cu;
 constexpr uint32_t kGameFrameOff = 0x7cd4u;
 constexpr uint32_t kGameCountOff = 0x1f9cu;
 constexpr uint32_t kNetSkillValOff = 0x248u;
-constexpr uint32_t kMapWidthOff = 0x2u;
+constexpr uint32_t kMapWidthOff = 0x2u; // legacy U4 field; separately audit Diablo width
+constexpr uint32_t kGotWipimem = 0x44194u;
+constexpr uint32_t kCollisionSlot = 0x60u;
 
 template <typename T>
 T readScalar(const uint8_t *p) {
@@ -130,7 +132,46 @@ bool NativeMonsters::resolvePointers() {
     return true;
 }
 
+bool NativeMonsters::mapCollisionProvider(void *context, int x, int y) {
+    return static_cast<NativeMonsters *>(context)->readMapCollision(x, y);
+}
+
+bool NativeMonsters::readMapCollision(int x, int y) {
+    if (x < 0 || y < 0) return false;
+    uint32_t map = 0, handles = 0, handle = 0, layer = 0;
+    int16_t w = 0, h = 0;
+    if (!readBytes(imageBase_ + kGotCurMapData, &map, 4) || !map ||
+        !readBytes(imageBase_ + kGotWipimem, &handles, 4) || !handles ||
+        !readBytes(map, &w, 2) || !readBytes(map + 2, &h, 2) ||
+        w <= 0 || h <= 0 ||
+        !readBytes(map + kCollisionSlot, &handle, 4) ||
+        handle == 0 || handle > 5000 ||
+        !readBytes(handles + (handle - 1) * 4, &layer, 4) || !layer) {
+        mapReadFailed_ = true;
+        return false;
+    }
+    const uint32_t tx = (static_cast<uint32_t>(x) << 12) >> 16;
+    const uint32_t ty = (static_cast<uint32_t>(y) << 12) >> 16;
+    if (tx + 1 >= static_cast<uint32_t>(w) ||
+        ty + 1 >= static_cast<uint32_t>(h)) return false;
+    const uint32_t offset = ty * static_cast<uint32_t>(w) + tx;
+    if (static_cast<uint64_t>(layer) + offset + w + 1 > UINT32_MAX) {
+        mapReadFailed_ = true;
+        return false;
+    }
+    uint8_t top[2] = {}, bottom[2] = {};
+    if (!readBytes(layer + offset, top, 2) ||
+        !readBytes(layer + offset + static_cast<uint32_t>(w), bottom, 2)) {
+        mapReadFailed_ = true;
+        return false;
+    }
+    return !(top[0] || top[1] || bottom[0] || bottom[1]);
+}
+
 bool NativeMonsters::loadGame(MonsterGame &g) {
+    mapReadFailed_ = false;
+    g.mapCheckProvider = &NativeMonsters::mapCollisionProvider;
+    g.mapCheckContext = this;
     // Campos escalares de Game (MAPA-U4.md §2).
     if (!readBytes(gamePtr_ + kGameModeOff, &g.mode, sizeof(g.mode)) ||
         !readBytes(gamePtr_ + kGameHeroXOff, &g.heroX, sizeof(g.heroX)) ||
@@ -176,6 +217,8 @@ bool NativeMonsters::loadGame(MonsterGame &g) {
         }
     }
     g.mapWidth = 0;
+    curMapDataPtr_ = 0;
+    readBytes(imageBase_ + kGotCurMapData, &curMapDataPtr_, 4);
     if (curMapDataPtr_ != 0) {
         int16_t v = 0;
         if (readBytes(curMapDataPtr_ + kMapWidthOff, &v, sizeof(v))) {
@@ -350,6 +393,11 @@ bool NativeMonsters::loadAll(uint32_t monsterPtr, MonsterGame &g,
 bool NativeMonsters::storeAll(uint32_t monsterPtr, const MonsterGame &g,
                               const MonsterState &mon,
                               const MonsterRng &rng, int ret) {
+    // Abort before any guest writes on unresolved collision or rewards.
+    if (mapReadFailed_ || g.questChecked || g.dropCalled || g.expGranted) {
+        fail("colisao ilegivel ou recompensas U3 ainda nao integradas");
+        return false;
+    }
     // Array primeiro (inclui clone do tipo 6), monstro por ultimo.
     if (!storeGame(g) || !storeMonster(monsterPtr, mon) ||
         !storeRng(rng)) {
