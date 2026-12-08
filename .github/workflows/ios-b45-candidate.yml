@@ -1,7 +1,7 @@
-name: Destinia iOS Build 45 experimental
+name: Destinia iOS Build 46 experimental
 on:
   push:
-    branches: [codex/ios-b45-u4-staging]
+    branches: [codex/ios-b46-telemetry]
     paths:
       - 'ios/TCIProbe/**'
       - '.github/workflows/ios-b45-candidate.yml'
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: destinia-b45-candidate
+  group: destinia-b46-candidate
   cancel-in-progress: true
 
 jobs:
@@ -546,9 +546,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.45</string>
+            <string>0.5.7.46</string>
             <key>CFBundleVersion</key>
-            <string>45</string>
+            <string>46</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
@@ -608,7 +608,7 @@ jobs:
       - name: Upload TCIProbe IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Destinia-iOS-B45-experimental
+          name: Destinia-iOS-B46-experimental
           path: /tmp/TCIProbe-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
