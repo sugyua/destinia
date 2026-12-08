@@ -341,7 +341,57 @@ static void loadAnimTables(MonsterGame &g,
     g.animTables.push_back(table);
 }
 
+// Independent, small regression cases derived from documented original behavior.
+static void runEmbeddedBehaviorTests() {
+    MonsterGame g;
+    MonsterState m;
+    m.type = 1;
+    m.actionCounter = 99;
+    monsterSetAction(g, m, 3, 3);
+    expectEq(m.frame, 8, "normal action 3 down", 0);
+    expectEq(m.actionCounter, 0, "reset action counter", 0);
+    monsterSetAction(g, m, 4, 2);
+    expectEq(m.frame, 4, "normal action >3 not doubled", 0);
+    monsterSetAction(g, m, 1, -1);
+    expectEq(m.dir, 2, "preserve direction", 0);
+    expectEq(m.frame, 2, "preserved direction frame", 0);
+    m.type = 101;
+    monsterSetAction(g, m, 3, 3);
+    expectEq(m.frame, 4, "boss 101 down", 0);
+    monsterSetAction(g, m, 3, 2);
+    expectEq(m.frame, 2, "boss 101 up", 0);
+    m.type = 200;
+    monsterSetAction(g, m, 2, 1);
+    expectEq(m.action, 6, "network action remap", 0);
+    expectEq(m.frame, 24, "network action frame", 0);
+    m.type = 5;
+    for (int frame = 8; frame <= 11; ++frame) {
+        m.frame = static_cast<int16_t>(frame);
+        expectEq(monsterIsBeatable(m), frame != 9 && frame != 10,
+                 "type 5 vulnerable frame", 0);
+    }
+    m.type = 9;
+    m.frame = 9;
+    expectEq(monsterIsBeatable(m), false, "type 9 invulnerable", 0);
+    m.frame = 8;
+    expectEq(monsterIsBeatable(m), true, "type 9 vulnerable", 0);
+    m.type = 506;
+    expectEq(monsterIsBeatable(m), false, "summon invulnerable", 0);
+    m.pixX = 50; m.pixY = 50;
+    monsterSetDir(m, 40, 60);
+    expectEq(m.dir, 3, "direction down", 0);
+    expectEq(m.dirH, 0, "direction left", 0);
+    monsterSetDir(m, 60, 40);
+    expectEq(m.dir, 2, "direction up", 0);
+    expectEq(m.dirH, 1, "direction right", 0);
+    expectEq(g.mapCheck(16, 16), false, "empty map fixture", 0);
+    g.mapCheckFree.push_back({16, 16});
+    expectEq(g.mapCheck(16, 16), true, "free fixture coordinate", 0);
+    expectEq(g.mapCheck(17, 16), false, "unlisted coordinate", 0);
+}
+
 int main(int argc, char **argv) {
+    runEmbeddedBehaviorTests();
     static const uint32_t kRngN[8] = {1000, 1000, 41, 81, 21, 7, 100, 1000};
     for (size_t s = 0; s < 4; ++s) {
         MonsterRng rng;
@@ -531,11 +581,18 @@ int main(int argc, char **argv) {
             compareVec(mlGot, mlWant, "MOVE log", lineNo);
             expectEqU64(rng.state, rngWant, "MOVE rng", lineNo);
             ++cases;
+        } else {
+            ++failures;
+            std::cerr << "linha " << lineNo << ": vetor desconhecido: " << tag << "\n";
         }
         if (failures > 20) {
             std::cerr << "muitas falhas, parando\n";
             return 1;
         }
+    }
+    if (cases == 0) {
+        std::cerr << "arquivo sem casos validos\n";
+        return 2;
     }
     std::cout << "casos=" << cases << " verificacoes=" << checks
               << " falhas=" << failures << "\n";
