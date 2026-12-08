@@ -420,7 +420,21 @@ bool NativeMonsters::runSetAction() {
     monsterSetAction(unused, mon, static_cast<int>(action),
                      static_cast<int>(dir));
     // Original function is void; preserve R0 instead of inventing a return.
-    if (!storeMonster(monsterPtr, mon)) return false;
+    // The original animation leaf only touches action, direction, frame,
+    // counter and the 32-bit horizontal direction. Writing the generic
+    // snapshot would restore the overlapping f4a halfword over dirH.
+    uint8_t fields[8] = {};
+    if (!readBytes(monsterPtr + 0x34, fields, sizeof(fields))) return false;
+    writeScalar<int16_t>(fields, mon.action);
+    writeScalar<int16_t>(fields + 6, mon.dir);
+    uint8_t tail[4] = {};
+    writeScalar<int16_t>(tail, mon.frame);
+    writeScalar<uint16_t>(tail + 2, mon.actionCounter);
+    uint8_t horizontal[4] = {};
+    writeScalar<uint32_t>(horizontal, mon.dirH);
+    if (!writeBytes(monsterPtr + 0x34, fields, sizeof(fields)) ||
+        !writeBytes(monsterPtr + 0x3c, tail, sizeof(tail)) ||
+        !writeBytes(monsterPtr + 0x48, horizontal, sizeof(horizontal))) return false;
     ++setActionCalls_;
     return true;
 }
