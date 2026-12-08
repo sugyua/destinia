@@ -393,6 +393,11 @@ static const char *kEmbedded[] = {
     "MAPCHECK 3 2 000000000000 0 0 1",
     "MAPCHECK 3 2 000000000000 16 0 1",
     "MAPCHECK 3 2 000000000000 0 16 0",
+    "MAPCHECK 3 2 000100000000 0 0 0",
+    "MAPCHECK 3 2 010000000000 16 0 1",
+    "MAPCHECK 3 2 000000000001 16 0 0",
+    "MAPCHECK 3 2 000000000000 -1 0 0",
+    "MAPCHECK 3 2 000000000000 32 0 0",
     "SETVIEW 100 100 240 320 20 20 0 0",
     "SETVIEW 0 0 240 320 20 20 0 0",
     "TILETAB 16:16,32:16 3 000101 000000 000001",
@@ -440,6 +445,10 @@ int main(int argc, char **argv) {
         for (const char *line : kEmbedded) {
             runLine(line, ++lineno);
         }
+    }
+    if (cases == 0) {
+        std::cerr << "nenhum caso executado\n";
+        return 2;
     }
     std::cout << "casos: " << cases << ", verificacoes: " << checks
               << ", falhas: " << failures << "\n";
