@@ -1,6 +1,7 @@
 #include "../../common/elf_image.h"
 #include "arm_import_runtime.h"
 #include "destinia_combat_hook.h"
+#include "destinia_combat_hook_u3.h"
 #include <unicorn/unicorn.h>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,7 @@ struct ActiveGame {
     uc_engine *uc=nullptr;
     std::unique_ptr<destinia::ArmImportRuntime> runtime;
     std::unique_ptr<destinia::NativeCombat> nativeCombat;
+    std::unique_ptr<destinia::NativeCombatU3> nativeCombatU3;
     uint32_t frameAddress=0;
     uint32_t touchAddress=0;
     uint32_t nextFrame=0;
@@ -188,6 +190,7 @@ static int destinia_probe_impl(
         uint32_t touchAddress=0;
         std::unique_ptr<destinia::ArmImportRuntime> runtime;
         std::unique_ptr<destinia::NativeCombat> nativeCombat;
+        std::unique_ptr<destinia::NativeCombatU3> nativeCombatU3;
         {
             runtime=std::make_unique<destinia::ArmImportRuntime>(
                 uc, stubAddresses);
@@ -372,6 +375,28 @@ static int destinia_probe_impl(
                         static_cast<uint32_t>(base),runtimeError)) {
                     throw std::runtime_error(
                         "Falha no combate nativo: "+runtimeError);
+                }
+            }
+#if defined(DESTINIA_NATIVE_COMBAT_U3)
+            // Update 3: resto do combate — so as 8 folhas puras
+            // (getLvUpExp, getHeroSkillNum, getEquipIdx, isInterRect,
+            // Monster_isBeatable, setAttackRect, getGainExp,
+            // getNItemIdx). Chave PROPRIA, separada da Fase 6: a Fase 6
+            // (DESTINIA_NATIVE_COMBAT) continua DESLIGADA. Os
+            // compostos (checkMonsterBeaten, procMonster, dropItem,
+            // gainExpProc...) NAO sao instalados aqui — travados por
+            // DESTINIA_U3_ALLOW_COMPOSITE ate o Update 4.
+            const bool nativeCombatU3Enabled=true;
+#else
+            const bool nativeCombatU3Enabled=
+                std::getenv("DESTINIA_FAST_COMBAT_U3")!=nullptr;
+#endif
+            if (nativeCombatU3Enabled) {
+                nativeCombatU3=std::make_unique<destinia::NativeCombatU3>(uc);
+                if (!nativeCombatU3->install(
+                        static_cast<uint32_t>(base),runtimeError)) {
+                    throw std::runtime_error(
+                        "Falha no combate U3: "+runtimeError);
                 }
             }
 
@@ -692,6 +717,7 @@ static int destinia_probe_impl(
             game->uc=uc;
             game->runtime=std::move(runtime);
             game->nativeCombat=std::move(nativeCombat);
+            game->nativeCombatU3=std::move(nativeCombatU3);
             game->frameAddress=frameAddress;
             game->touchAddress=touchAddress;
             game->nextFrame=framesRendered;
