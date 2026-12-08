@@ -10,6 +10,7 @@
 // ser chamados daqui. O visual copia o padrao da Fase 5 (fundo preto,
 // rolagem, botoes 44 pt, texto branco) sem depender de API privada.
 #import "DestiniaCrashLog.h"
+#import "DestiniaBuildInfo.h"
 #import <UIKit/UIKit.h>
 #include <cstring>
 #include <string>
@@ -62,9 +63,8 @@ BOOL DestiniaCrashLogInstallIOS(int build, NSString *sessionId) {
     NSError *error = nil;
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
                               withIntermediateDirectories:YES attributes:nil error:&error];
-    // "0.5.7" e o mesmo literal de versao de DestiniaCloudTelemetry.mm
-    // (payload @"0.5.7", build @43 la). Mudar aqui = mudar la.
-    const BOOL ok = destinia::crashInstall([dir UTF8String], build, "0.5.7",
+    const BOOL ok = destinia::crashInstall([dir UTF8String], build,
+                                          [DestiniaTelemetryVersion() UTF8String],
                                            [sessionId UTF8String]);
     NSSetUncaughtExceptionHandler(&DestiniaUncaughtExceptionHandler);
     return ok;

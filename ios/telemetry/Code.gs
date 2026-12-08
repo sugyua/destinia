@@ -12,7 +12,7 @@ function doPost(e) {
     if (p.token !== token || !Array.isArray(p.samples) || !p.samples.length || p.samples.length > 120) return reply(false);
     if (!/^[a-fA-F0-9-]{36}$/.test(p.session || "") || !/^[a-fA-F0-9-]{36}$/.test(p.batch || "")) return reply(false);
     if (!/^\d+\.\d+\.\d+$/.test(p.version || "") || !Number.isInteger(p.build)) return reply(false);
-    const keys = ["frame","fps","arm_avg_ms","arm_peak_ms","prep_ms","frame_avg_ms","frame_peak_ms","timer_late_peak_ms","guest_delay_ms","slow_total","thermal","ram_mib","ui_drops","ui_delay_ms","active_ms","phase","uptime_s","low_power","profiled"];
+    const keys = ["frame","fps","arm_avg_ms","arm_peak_ms","prep_ms","frame_avg_ms","frame_peak_ms","timer_late_peak_ms","guest_delay_ms","slow_total","thermal","ram_mib","ui_drops","ui_delay_ms","active_ms","phase","severity","checkpoint_pc","previous_guest_delay_ms","uptime_s","low_power","profiled"];
     const samples = p.samples.map(s => {
       const row = {kind:s.kind === "stall" ? "stall" : "sample"};
       keys.forEach(k => { if (typeof s[k] === "boolean" || (typeof s[k] === "number" && Number.isFinite(s[k]))) row[k]=s[k]; });

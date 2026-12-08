@@ -1,4 +1,5 @@
 #import "DestiniaCloudTelemetry.h"
+#import "DestiniaBuildInfo.h"
 
 @implementation DestiniaQRScanner
 - (void)viewDidLoad {
@@ -132,7 +133,7 @@
     NSArray *batch=[_samples copy];
     [_samples removeAllObjects];
     NSString *batchId=NSUUID.UUID.UUIDString;
-    NSDictionary *payload=@{@"token":_token,@"version":@"0.5.7",@"build":@44,@"session":_session,@"batch":batchId,@"samples":batch};
+    NSDictionary *payload=@{@"token":_token,@"version":DestiniaTelemetryVersion(),@"build":@(DestiniaBuildNumber()),@"session":_session,@"batch":batchId,@"samples":batch};
     NSData *body=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!body) { [_samples addObjectsFromArray:batch]; return; }
     NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:url];
@@ -204,7 +205,7 @@
         return;
     }
     dispatch_async(_queue,^{
-        NSDictionary *payload=@{@"token":t,@"version":@"0.5.7",@"build":@44,@"session":self->_session,@"batch":NSUUID.UUID.UUIDString,@"samples":@[@{@"kind":@"sample",@"phase":@(-1),@"uptime_s":@(NSProcessInfo.processInfo.systemUptime)}]};
+        NSDictionary *payload=@{@"token":t,@"version":DestiniaTelemetryVersion(),@"build":@(DestiniaBuildNumber()),@"session":self->_session,@"batch":NSUUID.UUID.UUIDString,@"samples":@[@{@"kind":@"sample",@"phase":@(-1),@"uptime_s":@(NSProcessInfo.processInfo.systemUptime)}]};
         NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:e]];
         request.HTTPMethod=@"POST";request.timeoutInterval=20;
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];

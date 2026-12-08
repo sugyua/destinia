@@ -758,6 +758,8 @@ static int destinia_probe_impl(
                 "Grp_drawClipWImageP","Grp_drawSimpleClipWImageP",
                 "Grp_drawWPNImage2","_drawMiniMap","Grp_fillRect",
                 "_Grp_drawScreen16","_Grp_drawAlpScreen16",
+                "GameCanvas_mPaint","addEffData","addEffNum",
+                "Map_loadData","Map_loadTile","Map_setMapView",
                 "Java_game_destiniaeng_GameThread_jniRun"
             };
             std::vector<uint32_t> entryAddresses;

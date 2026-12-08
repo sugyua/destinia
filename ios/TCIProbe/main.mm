@@ -2,6 +2,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import "DestiniaDiagnosticHUD.h"
 #import "DestiniaCloudTelemetry.h"
+#import "DestiniaBuildInfo.h"
 #import "DestiniaControllerBridge.h"
 #include "DestiniaSound.h"
 #import "DestiniaScreens.h"
@@ -450,7 +451,14 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             stall.lastGuestFunctionEntryPc,
             static_cast<long>(NSProcessInfo.processInfo.thermalState)];
         owner->_diagnosticLog.add([entry UTF8String]);
-        [owner->_cloudTelemetry enqueue:@{@"kind":@"stall",@"frame":@(stall.frame),@"active_ms":@(stall.elapsedMs),@"phase":@(static_cast<unsigned>(stall.phase)),@"thermal":@(NSProcessInfo.processInfo.thermalState)}];
+        [owner->_cloudTelemetry enqueue:@{
+            @"kind": @"stall", @"frame": @(stall.frame), @"active_ms": @(stall.elapsedMs),
+            @"phase": @(static_cast<unsigned>(stall.phase)),
+            @"thermal": @(NSProcessInfo.processInfo.thermalState),
+            @"severity": @(stall.severity),
+            @"checkpoint_pc": @(stall.lastGuestFunctionEntryPc),
+            @"previous_guest_delay_ms": @(stall.previousGuestDelayMs)
+        }];
         destinia::crashNoteStall(static_cast<uint32_t>(stall.elapsedMs));
         NSLog(@"%@",entry);
     });
@@ -729,7 +737,10 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 
 - (void)exportReportFromView:(UIView *)sourceView {
     // Snapshot on the main thread: exporting must work even if ARM32 is blocked.
-    std::string text="Destinia iOS 0.5.7 build 44 - cloud telemetry\n"
+    NSString *title = [NSString stringWithFormat:@"Destinia iOS %@ (build %ld) - cloud telemetry\n",
+        DestiniaBundleVersion(), (long)DestiniaBuildNumber()];
+    std::string text=[title UTF8String];
+    text +=
         "Amostras recentes; PROFILE conta blocos ARM32, nao tempo por funcao, e pode reduzir FPS.\n"
         "Sem saves, nomes de personagem ou toques. Tempo uptime em segundos.\n\n";
     if (_checkpointSymbols) {
@@ -905,9 +916,10 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _prevSession = destinia::crashCheckPreviousSession([crashDir UTF8String]);
     _hasPrevSession = _prevSession.markerPresent || _prevSession.hasRecord;
     destinia::crashRotate([crashDir UTF8String]);
-    if (!DestiniaCrashLogInstallIOS(43, _crashSessionId))
+    if (!DestiniaCrashLogInstallIOS((int)DestiniaBuildNumber(), _crashSessionId))
         NSLog(@"Destinia crash log: install falhou");
-    destinia::crashWriteSessionMarker([crashDir UTF8String], 43, "0.5.7",
+    destinia::crashWriteSessionMarker([crashDir UTF8String], (int)DestiniaBuildNumber(),
+                                      [DestiniaTelemetryVersion() UTF8String],
                                       [_crashSessionId UTF8String], nullptr);
     if (_prevSession.hasRecord)
         _lastCrashSummary = [NSString stringWithUTF8String:
