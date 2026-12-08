@@ -427,22 +427,36 @@ bool NativeMonsters::runProcNewAction() {
 void NativeMonsters::onMonsterSetAction(uc_engine *, uint64_t, uint32_t,
                                         void *opaque) {
     auto *self = static_cast<NativeMonsters *>(opaque);
-    self->runSetAction();
+    if (!self->runSetAction()) {
+        self->fail("callback falhou; interrompendo runtime para evitar continuar com estado parcial");
+        uc_emu_stop(self->uc_);
+    }
 }
 
 void NativeMonsters::onMonsterProcSkill(uc_engine *, uint64_t, uint32_t,
                                         void *opaque) {
     auto *self = static_cast<NativeMonsters *>(opaque);
-    self->runProcSkill();
+    if (!self->runProcSkill()) {
+        self->fail("callback falhou; interrompendo runtime para evitar continuar com estado parcial");
+        uc_emu_stop(self->uc_);
+    }
 }
 
 void NativeMonsters::onMonsterProcNewAction(uc_engine *, uint64_t,
                                             uint32_t, void *opaque) {
     auto *self = static_cast<NativeMonsters *>(opaque);
-    self->runProcNewAction();
+    if (!self->runProcNewAction()) {
+        self->fail("callback falhou; interrompendo runtime para evitar continuar com estado parcial");
+        uc_emu_stop(self->uc_);
+    }
 }
 
 bool NativeMonsters::install(uint32_t imageBase, std::string &error) {
+    error.clear();
+    if (setActionHook_ || procSkillHook_ || procNewActionHook_) {
+        error = "hooks ja instalados";
+        return false;
+    }
     imageBase_ = imageBase;
     struct HookSpec {
         uint32_t entry;
@@ -488,23 +502,50 @@ bool NativeMonsters::install(uint32_t imageBase, std::string &error) {
                 return false;
             }
         }
-        const uint16_t returnToLR = 0x4770u;  // Thumb bx lr
-        if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
-            error = std::string(spec.name) +
-                    ": nao foi possivel instalar codigo Thumb";
-            return false;
-        }
+    }
+    // All signatures must match before any guest code is modified.
+    // Install callbacks first; only then patch the original entries.
+    size_t registered = 0;
+    size_t patched = 0;
+    const uint16_t returnToLR = 0x4770u;
+    for (const HookSpec &spec : specs) {
+        const uint32_t entry = imageBase_ + spec.entry;
         const uc_err hooked = uc_hook_add(
-            uc_, spec.slot, UC_HOOK_CODE, spec.callback, this, entry,
-            entry);
+            uc_, spec.slot, UC_HOOK_CODE, spec.callback, this, entry, entry);
         if (hooked != UC_ERR_OK) {
-            writeBytes(entry, &op0, sizeof(op0));
-            error = std::string(spec.name) +
-                    ": hook: " + uc_strerror(hooked);
-            return false;
+            *spec.slot = 0;
+            error = std::string(spec.name) + ": hook: " + uc_strerror(hooked);
+            break;
+        }
+        ++registered;
+    }
+    if (registered == 3) {
+        for (const HookSpec &spec : specs) {
+            // Include a failed write in the rollback attempt.
+            ++patched;
+            if (!writeBytes(imageBase_ + spec.entry, &returnToLR,
+                            sizeof(returnToLR))) {
+                error = std::string(spec.name) + ": falha ao remendar entrada";
+                break;
+            }
+        }
+        if (patched == 3 && error.empty()) return true;
+    }
+    bool rollbackOk = true;
+    for (size_t i = 0; i < patched; ++i) {
+        const HookSpec &spec = specs[i];
+        if (!writeBytes(imageBase_ + spec.entry, &spec.op0,
+                        sizeof(spec.op0))) rollbackOk = false;
+    }
+    for (size_t i = 0; i < registered; ++i) {
+        if (uc_hook_del(uc_, *specs[i].slot) != UC_ERR_OK) {
+            rollbackOk = false;
+        } else {
+            *specs[i].slot = 0;
         }
     }
-    return true;
+    if (!rollbackOk) error += "; rollback incompleto: descartar runtime";
+    return false;
 }
 
 }  // namespace destinia
