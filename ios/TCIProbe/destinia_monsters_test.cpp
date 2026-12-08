@@ -388,6 +388,23 @@ static void runEmbeddedBehaviorTests() {
     g.mapCheckFree.push_back({16, 16});
     expectEq(g.mapCheck(16, 16), true, "free fixture coordinate", 0);
     expectEq(g.mapCheck(17, 16), false, "unlisted coordinate", 0);
+    struct CollisionFixture { int calls = 0; int freeX = 32; };
+    CollisionFixture fixture;
+    g.mapCheckContext = &fixture;
+    g.mapCheckProvider = [](void *context, int x, int y) {
+        auto &f = *static_cast<CollisionFixture *>(context);
+        ++f.calls;
+        return x == f.freeX && y == 16;
+    };
+    expectEq(g.mapCheck(32, 16), true, "provider free tile", 0);
+    expectEq(g.mapCheck(16, 16), false, "provider overrides fixture", 0);
+    fixture.freeX = 48;
+    expectEq(g.mapCheck(32, 16), false, "provider updated map", 0);
+    expectEq(g.mapCheck(48, 16), true, "provider new free tile", 0);
+    expectEq(fixture.calls, 4, "provider call count", 0);
+    g.mapCheckProvider = nullptr;
+    g.mapCheckContext = nullptr;
+    expectEq(g.mapCheck(16, 16), true, "fixture restored", 0);
 }
 
 int main(int argc, char **argv) {
