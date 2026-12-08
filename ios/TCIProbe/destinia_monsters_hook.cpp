@@ -21,17 +21,17 @@ namespace {
 //     (0x465f); literal em 0x3f404 = 0x4fae (offset GOT)
 //   Monster_procNewAction 0x3f5d9: push {r4-r7,lr} (0xb5f8); mov r7,r6
 //     (0x465f); literal em 0x3f8f4 = 0x4a74
-constexpr uint32_t kSetActionEntry = 0x3d78du;
+constexpr uint32_t kSetActionEntry = 0x3d78cu;
 constexpr uint16_t kSetActionOp0 = 0xb510u;
 constexpr uint16_t kSetActionOp1 = 0x2a00u;
 constexpr uint32_t kSetActionLiteralAddr = 0x3d864u;
 constexpr uint32_t kSetActionLiteral = 0x12bu;
-constexpr uint32_t kProcSkillEntry = 0x3f105u;
+constexpr uint32_t kProcSkillEntry = 0x3f104u;
 constexpr uint16_t kProcSkillOp0 = 0xb5f8u;
 constexpr uint16_t kProcSkillOp1 = 0x465fu;
 constexpr uint32_t kProcSkillLiteralAddr = 0x3f404u;
 constexpr uint32_t kProcSkillLiteral = 0x4faeu;
-constexpr uint32_t kProcNewActionEntry = 0x3f5d9u;
+constexpr uint32_t kProcNewActionEntry = 0x3f5d8u;
 constexpr uint16_t kProcNewActionOp0 = 0xb5f8u;
 constexpr uint16_t kProcNewActionOp1 = 0x465fu;
 constexpr uint32_t kProcNewActionLiteralAddr = 0x3f8f4u;
@@ -408,22 +408,19 @@ bool NativeMonsters::storeAll(uint32_t monsterPtr, const MonsterGame &g,
 }
 
 bool NativeMonsters::runSetAction() {
-    uint32_t monsterPtr = 0;
-    uint32_t action = 0;
-    uint32_t dir = 0;
+    uint32_t monsterPtr = 0, action = 0, dir = 0;
     if (!readReg(UC_ARM_REG_R0, monsterPtr) ||
         !readReg(UC_ARM_REG_R1, action) ||
-        !readReg(UC_ARM_REG_R2, dir)) {
-        fail("setAction: argumentos invalidos");
-        return false;
-    }
-    MonsterGame g;
+        !readReg(UC_ARM_REG_R2, dir)) return false;
+    // This leaf changes only the monster. Do not read/write the whole Game,
+    // map, monster array or RNG for an animation change.
     MonsterState mon;
-    MonsterRng rng;
-    if (!loadAll(monsterPtr, g, mon, rng)) return false;
-    const int ret = monsterSetAction(g, mon, static_cast<int>(action),
-                                     static_cast<int>(dir));
-    if (!storeAll(monsterPtr, g, mon, rng, ret)) return false;
+    if (!loadMonster(monsterPtr, mon)) return false;
+    MonsterGame unused;
+    monsterSetAction(unused, mon, static_cast<int>(action),
+                     static_cast<int>(dir));
+    // Original function is void; preserve R0 instead of inventing a return.
+    if (!storeMonster(monsterPtr, mon)) return false;
     ++setActionCalls_;
     return true;
 }
@@ -530,7 +527,11 @@ bool NativeMonsters::install(uint32_t imageBase, std::string &error) {
          reinterpret_cast<void *>(onMonsterProcNewAction),
          &procNewActionHook_, "Monster_procNewAction"},
     };
-    for (const HookSpec &spec : specs) {
+    // Only the independent animation leaf is eligible for experimental tests.
+    // Composite AI remains interpreted until rewards and state parity are proven.
+    const size_t enabledCount = 1;
+    for (size_t index = 0; index < enabledCount; ++index) {
+        const HookSpec &spec = specs[index];
         const uint32_t entry = imageBase_ + spec.entry;
         uint16_t op0 = 0, op1 = 0;
         if (!readBytes(entry, &op0, sizeof(op0)) ||
@@ -556,7 +557,8 @@ bool NativeMonsters::install(uint32_t imageBase, std::string &error) {
     size_t registered = 0;
     size_t patched = 0;
     const uint16_t returnToLR = 0x4770u;
-    for (const HookSpec &spec : specs) {
+    for (size_t index = 0; index < enabledCount; ++index) {
+        const HookSpec &spec = specs[index];
         const uint32_t entry = imageBase_ + spec.entry;
         const uc_err hooked = uc_hook_add(
             uc_, spec.slot, UC_HOOK_CODE, spec.callback, this, entry, entry);
@@ -567,8 +569,9 @@ bool NativeMonsters::install(uint32_t imageBase, std::string &error) {
         }
         ++registered;
     }
-    if (registered == 3) {
-        for (const HookSpec &spec : specs) {
+    if (registered == enabledCount) {
+        for (size_t index = 0; index < enabledCount; ++index) {
+        const HookSpec &spec = specs[index];
             // Include a failed write in the rollback attempt.
             ++patched;
             if (!writeBytes(imageBase_ + spec.entry, &returnToLR,
@@ -577,7 +580,7 @@ bool NativeMonsters::install(uint32_t imageBase, std::string &error) {
                 break;
             }
         }
-        if (patched == 3 && error.empty()) return true;
+        if (patched == enabledCount && error.empty()) return true;
     }
     bool rollbackOk = true;
     for (size_t i = 0; i < patched; ++i) {
