@@ -340,6 +340,9 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     uint32_t _measureFrames;
     double _totalArmMs;
     double _totalPreparationMs;
+    double _peakPreparationMs;
+    uint32_t _profiledFrames;
+    uint32_t _overBudgetFrames;
     double _totalFrameMs;
     double _maxFrameMs;
     uint64_t _slowFrameCount;
@@ -459,6 +462,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             @"checkpoint_pc": @(stall.lastGuestFunctionEntryPc),
             @"previous_guest_delay_ms": @(stall.previousGuestDelayMs)
         }];
+        destinia::crashNoteGuestPc(stall.lastGuestFunctionEntryPc);
         destinia::crashNoteStall(static_cast<uint32_t>(stall.elapsedMs));
         NSLog(@"%@",entry);
     });
@@ -524,7 +528,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _hasPreviousFrame=true;
     _stallWatchdog.begin(_frameIndex+1,_previousGuestDelayMs);
     destinia::crashNoteFrame(_frameIndex + 1);
-    destinia::crashNoteGuestPc(destinia::g_lastGuestFunctionEntryPc.load(std::memory_order_relaxed));
+    destinia::crashNoteGuestPc(0);
     uint32_t nextMs=0;
     char error[512]={};
     if (!destinia_game_step(
@@ -594,6 +598,10 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         _lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0);
     sample.profiled=(error[0] && std::strncmp(error,"TOP ARM32:",10)==0);
     _deepTelemetry.record(sample);
+    destinia::crashNoteGuestPc(sample.lastGuestEntryPc);
+    _peakPreparationMs=std::max(_peakPreparationMs,preparationMs);
+    if (sample.profiled) ++_profiledFrames;
+    else if (armMs+preparationMs>62.5) ++_overBudgetFrames;
     // Rate limit anomaly logs to avoid amplifying a performance incident.
     if ((armMs>90.0 || frameGapMs>120.0 || timerLateMs>50.0) &&
         tickStart-_lastSlowLog>std::chrono::seconds(3)) {
@@ -645,7 +653,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             self->_controller.fpsLabel.text=[NSString stringWithFormat:@"%.1f FPS",fps];
             self->_controller.cloudLabel.text=[self->_cloudTelemetry shortCloudStatus];
         });
-        [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(sample.profiled)}];
+        [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(_profiledFrames>0),
+            @"profiled_frames":@(_profiledFrames),
+            @"measured_frames":@(_measureFrames),
+            @"work_over_budget_frames":@(_overBudgetFrames),
+            @"prep_peak_ms":@(_peakPreparationMs)}];
         destinia::crashNoteStats(static_cast<uint32_t>(fps * 100),
                                  static_cast<uint32_t>(_peakArmMs * 100),
                                  static_cast<uint32_t>(DestiniaResidentMemoryMiB()));
@@ -722,6 +734,9 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         _measureFrames=0;
         _totalArmMs=0;
         _totalPreparationMs=0;
+        _peakPreparationMs=0;
+        _profiledFrames=0;
+        _overBudgetFrames=0;
         _totalFrameMs=0;
         _maxFrameMs=0;
         _peakArmMs=0;
@@ -961,6 +976,9 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _measureFrames=0;
     _totalArmMs=0;
     _totalPreparationMs=0;
+    _peakPreparationMs=0;
+    _profiledFrames=0;
+    _overBudgetFrames=0;
     _totalFrameMs=0;
     _maxFrameMs=0;
     _slowFrameCount=0;
@@ -1078,6 +1096,9 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             _measureFrames=0;
             _totalArmMs=0;
             _totalPreparationMs=0;
+            _peakPreparationMs=0;
+            _profiledFrames=0;
+            _overBudgetFrames=0;
             _frameIndex=4;
             // Build 43: se a sessao anterior nao saiu limpa, mostra a
             // tela de crash por cima do jogo pausado (mesmo encadeamento

@@ -79,6 +79,7 @@
     NSString *_status;
     NSString *_session;
     BOOL _inFlight;
+    BOOL _supportsExtendedDiagnostics;
     NSDate *_lastAttempt;
     NSUInteger _generation;
 }
@@ -117,6 +118,7 @@
 - (void)enqueue:(NSDictionary *)sample {
     dispatch_async(_queue,^{
         if (!self->_endpoint.length || !self->_token.length) return;
+        if ([sample[@"kind"] isEqual:@"slow_frame"] && !self->_supportsExtendedDiagnostics) return;
         NSMutableDictionary *entry=[sample mutableCopy];
         entry[@"uptime_s"]=@(NSProcessInfo.processInfo.systemUptime);
         entry[@"low_power"]=@(NSProcessInfo.processInfo.lowPowerModeEnabled);
@@ -151,6 +153,7 @@
             id parsed=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
             BOOL ok=!error && [response isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)response).statusCode==200 && [parsed isKindOfClass:NSDictionary.class] && [parsed[@"ok"] isEqual:@YES];
             if (ok) {
+                self->_supportsExtendedDiagnostics=[parsed[@"diagnostics_schema"] isEqual:@2];
                 self->_status=[NSString stringWithFormat:@"Ultimo envio confirmado: %@",[NSDate date]];
             } else {
                 self->_status=@"Falha de envio. Novas tentativas automaticas durante o jogo.";
@@ -195,7 +198,7 @@
 }
 - (void)disableSending {
     dispatch_async(_queue,^{
-        ++self->_generation;self->_endpoint=@"";self->_token=@"";[self->_samples removeAllObjects];self->_status=@"Desativado.";
+        ++self->_generation;self->_supportsExtendedDiagnostics=NO;self->_endpoint=@"";self->_token=@"";[self->_samples removeAllObjects];self->_status=@"Desativado.";
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.endpoint"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.token"];
     });
 }
@@ -217,7 +220,9 @@
             NSString *message;
             if(ok){
                 dispatch_async(self->_queue,^{
-                    ++self->_generation;[self->_samples removeAllObjects];self->_endpoint=e;self->_token=t;
+                    ++self->_generation;
+                    self->_supportsExtendedDiagnostics=[parsed[@"diagnostics_schema"] isEqual:@2];
+                    [self->_samples removeAllObjects];self->_endpoint=e;self->_token=t;
                     self->_lastAttempt=[NSDate distantPast];self->_status=@"Conexao confirmada; envio ativo.";
                     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
                     [d setObject:e forKey:@"destinia.telemetry.endpoint"];[d setObject:t forKey:@"destinia.telemetry.token"];
