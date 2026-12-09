@@ -598,6 +598,20 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     if ((armMs>90.0 || frameGapMs>120.0 || timerLateMs>50.0) &&
         tickStart-_lastSlowLog>std::chrono::seconds(3)) {
         _lastSlowLog=tickStart;
+        NSString *slowFrame=[NSString stringWithFormat:
+            @"SLOW_FRAME frame=%u arm_ms=%.2f prep_ms=%.2f previous_gap_ms=%.2f "
+             "timer_late_ms=%.2f checkpoint_pc=0x%08x profiled=%u",
+            sample.frame,armMs,preparationMs,frameGapMs,timerLateMs,
+            sample.lastGuestEntryPc,static_cast<unsigned>(sample.profiled)];
+        _diagnosticLog.add([slowFrame UTF8String]);
+        [_cloudTelemetry enqueue:@{
+            @"kind": @"slow_frame", @"frame": @(sample.frame),
+            @"measured_arm_ms": @(armMs), @"measured_prep_ms": @(preparationMs),
+            @"previous_gap_ms": @(frameGapMs), @"timer_late_ms": @(timerLateMs),
+            @"checkpoint_pc": @(sample.lastGuestEntryPc),
+            @"previous_guest_delay_ms": @(sample.previousRequestMs),
+            @"profiled": @(sample.profiled)
+        }];
         NSLog(@"DESTINIA_STALL gap=%.1fms arm=%.1fms timerLate=%.1fms "
                @"previousGuestDelay=%ums thermal=%ld frame=%u",
               frameGapMs,armMs,timerLateMs,_previousGuestDelayMs,
