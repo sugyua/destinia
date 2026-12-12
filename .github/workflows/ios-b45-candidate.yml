@@ -1,4 +1,4 @@
-name: Destinia iOS Build 49 (telemetria: lote legado adaptativo)
+name: Destinia iOS Build 49 (telemetria lote legado adaptativo)
 on:
   push:
     branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49]
