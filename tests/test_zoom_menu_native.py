@@ -1,4 +1,4 @@
-"""Exercise menu cropping and pointer transition using the ARM engine and synthetic saves."""
+"""Exercise full-frame menu rendering and pointer transition using the ARM engine and synthetic saves."""
 import os
 from pathlib import Path
 import shlex
@@ -19,9 +19,9 @@ class ZoomMenuNativeTests(unittest.TestCase):
             env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy', LOCALAPPDATA=str(base / 'appdata'))
             run = subprocess.run([str(exe), '--game', str(ROOT / 'game'), '--save', str(base / 'save'), '--reports', str(base / 'reports'), '--settings', str(base / 'settings.ini'), '--scale', '2', '--windowed', '--no-save-preferences', '--mute', '--probe'], env=env, cwd=base, capture_output=True, text=True, timeout=100)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn('jniTouch(x=205, y=125, tipo=0)', run.stderr)
-            self.assertIn('jniTouch(x=205, y=125, tipo=1)', run.stderr)
+            self.assertIn('jniTouch(x=400, y=274, tipo=0)', run.stderr)
+            self.assertIn('jniTouch(x=400, y=274, tipo=1)', run.stderr)
             down=run.stderr.index('SDL BAIXO botao=1 janela_px=(10,10) tamanho_janela=800x480 saida_render=800x480 -> jogo=(10,10)')
             native_release=run.stderr.index('jniTouch(x=10, y=10, tipo=1)',down)
             physical_release=run.stderr.index('SDL CIMA botao=1 janela_px=(10,10)',down)
-            self.assertLess(native_release,physical_release,'troca de escala deve encerrar o gesto antes da soltura fisica')
+            self.assertGreater(native_release,physical_release,'soltura nativa segue a soltura fisica no render em tela cheia')
