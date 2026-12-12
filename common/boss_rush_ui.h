@@ -179,7 +179,9 @@ public:
         }
       } else if (currentTab == 3) {
         // Tab 3: Santuario
-        if (selectedIndex == 0) {
+        if ((selectedIndex == 0 || selectedIndex == 1) && !calcHeroStat) {
+          statusMessage = "RESET INDISPONIVEL";
+        } else if (selectedIndex == 0) {
           // Reset Atributos (5000 G)
           auto res = resetHeroStats(gameBase, getGold, setGold, calcHeroStat, rd16, wr16, 5000);
           statusMessage = res.message;
