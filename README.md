@@ -1,42 +1,38 @@
-# Destinia — PC 0.17.4 Beta · iOS nativo 0.5.7 build 47
+# Destinia
 
-> **iOS nativo — versão 0.5.7, build 47 é a fonte canônica** (decisão de
-> 2026-12-12: sempre priorizar a build mais atual). O código iOS vive em
-> [`ios/`](ios/README.md) nesta branch/`main`; estado, reconciliação e plano
-> de teste no iPhone em [`docs/BUILD47-OFICIAL.md`](docs/BUILD47-OFICIAL.md),
-> histórico das builds 35–47 em
-> [`docs/CHANGELOG-35-47.md`](docs/CHANGELOG-35-47.md). A build 44 continua
-> preservada na branch `ios/oficial`. Roda o jogo original ARM32 traduzido
-> para o iPhone, sem WebView. **Regra de ouro: o jogo foi feito para rodar a
-> 16 FPS, com 62,5 ms por quadro.** Não tentar 30 ou 60 FPS.
->
-> **Builds 44–47 ainda não testadas no iPhone.** Última linha de base medida
-> no aparelho: build 35 (07/12/2026) com FPS típico 11,68, 9 travamentos
-> somando ~9,8 s e arm_peak máximo 2.324 ms; build 43 com 11,89 fps e 11,1%
-> do tempo parado. A meta é 16 fps sustentados.
->
-> Depois de instalar/atualizar, reative a telemetria no botão **NUVEM**
-> ("Testar e ativar") e faça cópia do save antes de testar build nova.
+## Status atual (fonte única)
+
+Esta é a **única seção de versão/status** deste README. Ao publicar uma
+versão nova, atualize somente esta tabela (e o arquivo `VERSION`, quando for
+o PC); as seções de "Novidade"/"Novidades" abaixo são histórico por versão e
+não descrevem o estado atual. Em caso de divergência entre esta tabela e uma
+seção histórica, vale esta tabela e a [página de releases](https://github.com/sugyua/destinia/releases).
+
+| Plataforma | Versão atual | Estado |
+| --- | --- | --- |
+| PC (Windows) | **0.17.4 Beta** — arquivo `VERSION` = `0.17.4` | Download publicado: [release `v0.17.4-beta`](https://github.com/sugyua/destinia/releases/tag/v0.17.4-beta) (02/11/2026, pacotes de fontes e Windows x64 verificados). A tag `v0.17.4-beta.1` (05/11/2026) não contém arquivos de instalação. Correções posteriores na `main` ainda não fazem parte do download publicado. |
+| iOS nativo | **0.5.7, build 47** (fonte canônica na `main`, em [`ios/`](ios/README.md)) | Builds 44–47 ainda não testadas no iPhone; última linha de base medida no aparelho: build 35 (07/12/2026), FPS típico 11,68 e `arm_peak` máximo de 2.324 ms. Meta: 16 fps sustentados (62,5 ms/quadro — o jogo foi feito para 16 FPS; não tentar 30/60). Estado e plano de teste em [`docs/BUILD47-OFICIAL.md`](docs/BUILD47-OFICIAL.md); histórico das builds 35–47 em [`docs/CHANGELOG-35-47.md`](docs/CHANGELOG-35-47.md). A build 44 continua preservada na branch `ios/oficial`. Roda o jogo original ARM32 traduzido, sem WebView. |
+
+- **Motor original × expansões:** o aplicativo roda o motor Android original
+  **1.0.6**. Os sistemas de Códex, títulos, Mago, dificuldades, inventário e
+  outras expansões do PC **não estão automaticamente ativos** no iOS; veja a
+  [matriz de portabilidade](ios/PORTING_0174.md).
+- **Beta:** pode apresentar bugs, travamentos e funcionalidades incompletas.
+  Faça backup dos saves antes de atualizar. No iOS, depois de instalar ou
+  atualizar, reative a telemetria no botão **NUVEM** ("Testar e ativar") e
+  faça cópia do save antes de testar build nova.
+- **Instalação:** [Instalação e dependências](INSTALL.md) ·
+  [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases).
+
+### Código próprio × assets e código de terceiros
+
+| Origem | O que é |
+| --- | --- |
+| Código próprio deste projeto | Hosts PC (`host/`, `host_zoom/`, `common/`), port iOS nativo (`ios/`), scripts de compilação/empacotamento (`scripts/`), testes (`tests/`) e a documentação. |
+| Jogo original (terceiros) | A pasta `game/` é o APK original do Destinia Android extraído: biblioteca ARM, assets gráficos, áudio e textos originais. Não é código deste projeto, não é um programa para instalar no Windows e não entra no ZIP curado de fontes; os hosts apenas leem esses dados em execução. |
+| Dependências externas | SDL2, SDL2_mixer, Unicorn e zlib (ver seção **Dependências**), instaladas separadamente pelo usuário; não acompanham os pacotes da release. |
+
 ---
-
-# Destinia 0.17.4 Beta
-
-> **Port iOS:** o aplicativo iPhone usa o motor
-> Android original **1.0.6**, apesar de este repositório documentar os mods
-> Windows **0.17.4 Beta**. Os sistemas de Códex, títulos, Mago, dificuldades,
-> inventário e outras expansões do PC **não estão automaticamente ativos**
-> no iOS. Veja [estado do port iOS](ios/README.md) e
-> [matriz de portabilidade](ios/PORTING_0174.md).
-
-> **Versão 0.17.4 Beta (05/11/2026).** O menu principal mostra a versão atual, lida do arquivo VERSION durante a compilação; inclui sincronização com as releases 0.17.0 a 0.17.4 e atualizações acumuladas 0.13 a 0.17.
-
-> **O jogo está em versão Beta e pode apresentar diversos bugs, travamentos e funcionalidades incompletas. Faça backup dos saves antes de atualizar.**
-
-**[Baixar Destinia 0.17.4 Beta PC (pacote verificado)](https://github.com/sugyua/destinia/releases/tag/v0.17.4-beta)** — sincronização com releases 0.17.x, interface original, inicialização segura, confirmação de saves Web e atualizações acumuladas. Consulte **Dependências**.
-
-> **Atenção (fontes do branch `main`):** correções posteriores ao pacote 0.17.4-beta estão em revisão e ainda não fazem parte do download publicado. A tag `v0.17.4-beta.1` não contém arquivos de instalação.
-
-[Instalação e dependências](INSTALL.md) · [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases).
 
 ## Novidade 0.17.4 Beta — Sincronização com releases 0.17.x
 
@@ -102,7 +98,9 @@
   - 5 abas integradas ([CHEFES], [TORRE], [MASCOTES], [SANTUARIO], [TITULOS]).
   - Gerenciamento completo de títulos desbloqueados com aplicação imediata dos buffs no herói.
 
-## Destinia iOS Nativo (ARM64 / Unicorn TCI) — v0.5.3 (Build 20)
+## Histórico — Destinia iOS Nativo (ARM64 / Unicorn TCI) — v0.5.3 (Build 20)
+
+> Seção histórica da build 20, superada pela build atual indicada em **Status atual** no topo deste README. As afirmações de desempenho abaixo descrevem aquela entrega e não a medição atual no aparelho.
 
 - **Port Nativo para iPhone / iOS (IPA)**:
   - Execução do binário Android ARM32 via emulador Unicorn TCI com acelerações nativas C++ para Apple Silicon.
@@ -114,7 +112,7 @@
     - Textos da história, diálogos, itens, monstros, habilidades e menus 100% em português brasileiro, injetados no carregador de assets nativo C++ (`portuguese_text.h`).
   - **Aceleração Nativa C++ para Dano Crítico (_Grp_drawScreen16 e _Grp_drawAlpScreen16)**:
     - Elimina o gargalo crítico de **1,75 milhão de instruções interpretadas por frame**, reduzindo o tempo de renderização de ~168 ms para microssegundos em memória direta.
-    - Dano crítico, brilhos e overlays executam a **16 FPS cravados (41.9 ms ARM32)** sem quedas ou congelamentos.
+    - Na época, dano crítico, brilhos e overlays foram relatados a 16 FPS (41,9 ms ARM32); a medição posterior no aparelho (build 35) ficou abaixo da meta — ver **Status atual**.
   - **Pipeline de Gráficos e Cache de Paleta**: Acelerações diretas em memória RAM/Heap para cópia de colunas de sprites, Alpha Row, Dodge16 e FillRect.
   - **Temporização Precisa de 16 Hz**: Agendamento em nanossegundos via GCD e CADisplayLink com tolerância de 0,5 ms.
   - **HUD de Diagnóstico em Tempo Real**: Métricas completas de FPS, tempo de frame, ARM32, memória RAM, temperatura do dispositivo e Top 5 funções ARM32 mais lentas.
