@@ -1,4 +1,4 @@
-﻿# Dados pessoais e exportacoes
+# Dados pessoais e exportacoes
 Claude/exports/
 .freebuff/
 
@@ -97,3 +97,28 @@ host/sonda.txt
 host_zoom/camera.txt
 host_zoom/clear.txt
 host_zoom/fix.txt
+
+# Auditoria DES-6 (2026-12-12): saidas reais de build/teste/pacote que ainda sujavam
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+*.exp
+CMakeCache.txt
+.ninja_log
+.ninja_deps
+node_modules/
+.pytest_cache/
+*.ipa
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.dSYM/
+/*.zip
+/*.zip.sha256
+.DS_Store
+Thumbs.db
+desktop.ini
+*.app/
+/launcher/launcher
