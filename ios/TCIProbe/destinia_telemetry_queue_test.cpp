@@ -70,6 +70,38 @@ int main() {
     CHECK(!q::shouldQuarantine(1, q::kMaxQuarantineStreak + 1));
     CHECK(!q::shouldQuarantine(25, 1));
 
+    // Build 50: estado "servidor recusando" so com 3 recusas distintas.
+    CHECK(!q::serverRefusingProven(0));
+    CHECK(!q::serverRefusingProven(2));
+    CHECK(q::serverRefusingProven(3));
+    CHECK(q::serverRefusingProven(10));
+
+    // Espacamento do estado: 1, 5, 15, 30, 30... minutos.
+    CHECK(q::serverRefusingBackoffSeconds(0) == 0.0);
+    CHECK(q::serverRefusingBackoffSeconds(1) == 60.0);
+    CHECK(q::serverRefusingBackoffSeconds(2) == 300.0);
+    CHECK(q::serverRefusingBackoffSeconds(3) == 900.0);
+    CHECK(q::serverRefusingBackoffSeconds(4) == 1800.0);
+    CHECK(q::serverRefusingBackoffSeconds(50) == 1800.0);
+
+    // Jitter de +-20%, com trava fora do intervalo 0..1.
+    CHECK(q::applyJitter(100.0, 0.0) == 80.0);
+    CHECK(q::applyJitter(100.0, 0.5) == 100.0);
+    CHECK(q::applyJitter(100.0, 1.0) > 119.9 && q::applyJitter(100.0, 1.0) < 120.1);
+    CHECK(q::applyJitter(100.0, -3.0) == 80.0);
+    CHECK(q::applyJitter(100.0, 7.0) > 119.9 && q::applyJitter(100.0, 7.0) < 120.1);
+
+    // Geracao reduzida so no estado; fora dele, ritmo normal.
+    CHECK(q::generationAllowed("sample", false, 0.0));
+    CHECK(q::generationAllowed("slow_frame", false, 0.0));
+    CHECK(!q::generationAllowed("sample", true, 29.9));
+    CHECK(q::generationAllowed("sample", true, 30.0));
+    CHECK(!q::generationAllowed("slow_frame", true, 9.9));
+    CHECK(q::generationAllowed("slow_frame", true, 10.0));
+    CHECK(q::generationAllowed("stall", true, 0.0));
+    CHECK(q::generationAllowed(nullptr, true, 0.0));
+    CHECK(q::kMaxStallEntries < q::kMaxEntries);
+
     if (failures == 0) std::printf("destinia_telemetry_queue_test: OK\n");
     return failures == 0 ? 0 : 1;
 }

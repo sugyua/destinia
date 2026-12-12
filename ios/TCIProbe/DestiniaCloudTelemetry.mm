@@ -99,6 +99,15 @@
     // problematico; sucesso faz crescer de volta.
     NSUInteger _batchLimit;
     NSUInteger _singleRefusalStreak;
+    // Build 50: estado "servidor recusando" (3 recusas erro_interno em
+    // lote de 1 com entradas distintas). Persistido em disco junto com a
+    // proxima tentativa: fechar e reabrir o jogo nao fura o espacamento.
+    BOOL _serverRefusing;
+    NSUInteger _episodeFailures;
+    NSMutableSet<NSString *> *_distinctRefusedIds;
+    BOOL _lastFailureWasNetwork;
+    NSDate *_lastSampleAcceptedAt;
+    NSDate *_lastSlowFrameAcceptedAt;
     NSDate *_nextRetryAt;
     BOOL _retryScheduled;
     nw_path_monitor_t _pathMonitor;
@@ -139,6 +148,53 @@
         _discardedCount+=excess;
     }
 }
+// So na fila de telemetria. Grava o estado "servidor recusando" e a
+// proxima tentativa para sobreviver a fechar/reabrir o jogo.
+- (void)persistRefusingState {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    [d setBool:_serverRefusing forKey:@"destinia.telemetry.refusing"];
+    [d setInteger:(NSInteger)_episodeFailures forKey:@"destinia.telemetry.episodeFailures"];
+    [d setBool:_lastFailureWasNetwork forKey:@"destinia.telemetry.lastFailureNetwork"];
+    [d setObject:_distinctRefusedIds.allObjects ?: @[] forKey:@"destinia.telemetry.refusedIds"];
+    if (_nextRetryAt) [d setDouble:_nextRetryAt.timeIntervalSince1970 forKey:@"destinia.telemetry.nextRetryAt"];
+    else [d removeObjectForKey:@"destinia.telemetry.nextRetryAt"];
+}
+- (double)jittered:(double)seconds {
+    double unit=(double)arc4random_uniform(1001)/1000.0;
+    return destinia_telemetry_queue::applyJitter(seconds,unit);
+}
+// Quarentena nao e para sempre (build 50): volta a ser elegivel quando o
+// servidor prova que voltou (ok de lote real, teste com sucesso ou saida
+// do estado "servidor recusando"). Nada e apagado.
+- (void)clearQuarantines {
+    BOOL changed=NO;
+    for (NSUInteger i=0;i<_entries.count;++i) {
+        if ([_entries[i][@"quarantined"] boolValue]) {
+            NSMutableDictionary *entry=[_entries[i] mutableCopy];
+            [entry removeObjectForKey:@"quarantined"];
+            [_entries replaceObjectAtIndex:i withObject:entry];
+            changed=YES;
+        }
+    }
+    if (changed) [self persistQueue];
+}
+// Registra recusa erro_interno de lote de 1; devolve YES quando 3
+// entradas DISTINTAS ja foram recusadas (servidor provado, nao veneno).
+- (BOOL)noteDistinctRefusal:(NSDictionary *)entry {
+    NSString *entryId=entry[@"id"];
+    if ([entryId isKindOfClass:NSString.class]) [_distinctRefusedIds addObject:entryId];
+    [self persistRefusingState];
+    return destinia_telemetry_queue::serverRefusingProven(_distinctRefusedIds.count);
+}
+- (void)exitServerRefusing {
+    _serverRefusing=NO;
+    _episodeFailures=0;
+    [_distinctRefusedIds removeAllObjects];
+    _singleRefusalStreak=0;
+    _batchLimit=destinia_telemetry_queue::kBatchSize;
+    [self clearQuarantines];
+    [self persistRefusingState];
+}
 - (instancetype)init {
     if ((self=[super init])) {
         _queue=dispatch_queue_create("com.destinia.telemetry",DISPATCH_QUEUE_SERIAL);
@@ -147,6 +203,18 @@
         _supportsExtendedDiagnostics=[[NSUserDefaults standardUserDefaults] boolForKey:@"destinia.telemetry.schema2"];
         _status=@"Envio ainda nao testado.";
         _batchLimit=destinia_telemetry_queue::kBatchSize;
+        NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+        _serverRefusing=[defaults boolForKey:@"destinia.telemetry.refusing"];
+        _episodeFailures=(NSUInteger)[defaults integerForKey:@"destinia.telemetry.episodeFailures"];
+        _lastFailureWasNetwork=[defaults boolForKey:@"destinia.telemetry.lastFailureNetwork"];
+        _distinctRefusedIds=[NSMutableSet setWithArray:
+            [defaults arrayForKey:@"destinia.telemetry.refusedIds"] ?: @[]];
+        double retryEpoch=[defaults doubleForKey:@"destinia.telemetry.nextRetryAt"];
+        if (retryEpoch>0) _nextRetryAt=[NSDate dateWithTimeIntervalSince1970:retryEpoch];
+        if (_serverRefusing) {
+            _batchLimit=1;
+            _status=@"Servidor recusando os relatorios (erro_interno). Falta atualizar o servidor; os relatorios ficam guardados, nada perdido.";
+        }
         _session=NSUUID.UUID.UUIDString;
         _cachedShortStatus=@"Nuvem: aguardando teste";
         dispatch_async(_queue,^{
@@ -155,7 +223,8 @@
                 self->_status=[NSString stringWithFormat:@"%lu relatorio(s) aguardando envio.",(unsigned long)self->_entries.count];
             }
             [self refreshShortStatus];
-            // Reabriu o jogo com pendencia: tenta mandar o que ficou.
+            // Reabriu o jogo com pendencia: tenta mandar o que ficou,
+            // respeitando o espacamento gravado (maybeSend agenda).
             [self maybeSend];
         });
         // Conexao voltou: manda tudo que estava esperando, na hora.
@@ -163,7 +232,14 @@
         nw_path_monitor_set_queue(_pathMonitor,_queue);
         nw_path_monitor_set_update_handler(_pathMonitor,^(nw_path_t path){
             if (nw_path_get_status(path)==nw_path_status_satisfied) {
-                self->_nextRetryAt=nil;
+                // Build 50: conexao voltando so antecipa se a ultima
+                // falha foi de REDE. Recusa do servidor nao muda com o
+                // caminho de rede; zerar aqui furava o espacamento a
+                // cada atualizacao do monitor.
+                if (self->_lastFailureWasNetwork) {
+                    self->_nextRetryAt=nil;
+                    [self persistRefusingState];
+                }
                 [self maybeSend];
             }
         });
@@ -179,6 +255,8 @@
         result=_entries.count>0
             ? [NSString stringWithFormat:@"Nuvem: nao configurada (%lu aguardando)",(unsigned long)_entries.count]
             : @"Nuvem: nao configurada";
+    } else if (_serverRefusing) {
+        result=[NSString stringWithFormat:@"Nuvem: servidor recusando \u2014 falta atualizar o servidor (%lu guardados, nada perdido)",(unsigned long)_entries.count];
     } else if ([_status hasPrefix:@"Falha de envio"]) {
         result=[NSString stringWithFormat:@"Nuvem: falha - %lu aguardando reenvio",(unsigned long)_entries.count];
     } else if ([_status isEqualToString:@"Desativado."]) {
@@ -200,6 +278,25 @@
 }
 - (void)enqueue:(NSDictionary *)sample {
     dispatch_async(_queue,^{
+        // Build 50: com o servidor recusando, gera menos para a fila nao
+        // encher ate o teto esperando: amostra 1/30 s, quadro lento
+        // 1/10 s, travamento sempre (teto proprio abaixo). Fora do
+        // estado, ritmo normal. So afeta a telemetria, nao o jogo.
+        if (self->_serverRefusing) {
+            NSString *kind=sample[@"kind"];
+            NSDate *now=[NSDate date];
+            if ([kind isEqualToString:@"sample"]) {
+                double since=self->_lastSampleAcceptedAt
+                    ? [now timeIntervalSinceDate:self->_lastSampleAcceptedAt] : 1e9;
+                if (!destinia_telemetry_queue::generationAllowed("sample",true,since)) return;
+                self->_lastSampleAcceptedAt=now;
+            } else if ([kind isEqualToString:@"slow_frame"]) {
+                double since=self->_lastSlowFrameAcceptedAt
+                    ? [now timeIntervalSinceDate:self->_lastSlowFrameAcceptedAt] : 1e9;
+                if (!destinia_telemetry_queue::generationAllowed("slow_frame",true,since)) return;
+                self->_lastSlowFrameAcceptedAt=now;
+            }
+        }
         // Sem configuracao tambem guarda: quando o Marcio ativar a nuvem,
         // o que ja foi medido sai junto (antes era descartado em silencio).
         // O relatorio detalhado (slow_frame) tambem entra na fila e so sai
@@ -212,6 +309,22 @@
         [_entries addObject:@{@"id":entryId,@"session":_session,
                               @"queued_at":@([NSDate date].timeIntervalSince1970),
                               @"sample":entrySample}];
+        // Teto proprio de travamentos na fila (build 50): passado dele,
+        // sai o travamento mais antigo; amostra comum nao e afetada.
+        if ([entrySample[@"kind"] isEqualToString:@"stall"]) {
+            NSUInteger stalls=0;
+            for (NSDictionary *entry in _entries)
+                if ([entry[@"sample"][@"kind"] isEqualToString:@"stall"]) ++stalls;
+            while (stalls>destinia_telemetry_queue::kMaxStallEntries) {
+                for (NSUInteger i=0;i<_entries.count;++i) {
+                    if ([_entries[i][@"sample"][@"kind"] isEqualToString:@"stall"]) {
+                        [_entries removeObjectAtIndex:i];
+                        --stalls;
+                        break;
+                    }
+                }
+            }
+        }
         [self trimQueue];
         [self persistQueue];
         [self refreshShortStatus];
@@ -220,7 +333,12 @@
 }
 - (void)flush {
     dispatch_async(_queue,^{
+        // Build 50: sair do jogo nao fura o espacamento do estado
+        // "servidor recusando"; a tentativa manual e o "Testar e ativar".
+        if (self->_serverRefusing && self->_nextRetryAt &&
+            [self->_nextRetryAt timeIntervalSinceNow]>0) return;
         self->_nextRetryAt=nil;
+        [self persistRefusingState];
         [self send];
     });
 }
@@ -239,7 +357,10 @@
 }
 - (void)maybeSend {
     if (_inFlight || !_endpoint.length || !_token.length) return;
-    if (_nextRetryAt && [_nextRetryAt timeIntervalSinceNow]>0) return;
+    if (_nextRetryAt && [_nextRetryAt timeIntervalSinceNow]>0) {
+        [self scheduleRetryAfter:[_nextRetryAt timeIntervalSinceNow]];
+        return;
+    }
     NSArray *eligible=[self eligibleEntries];
     double oldestAge=0;
     if (eligible.count>0) {
@@ -298,7 +419,9 @@
     if (![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"script.google.com"] || ![url.path hasSuffix:@"/exec"]) return;
     NSArray *eligible=[self eligibleEntries];
     if (!eligible.count) return;
-    NSUInteger take=MIN(eligible.count,_batchLimit);
+    // No estado "servidor recusando" a sonda e 1 relatorio por tentativa
+    // (o lote ja foi dividido uma vez neste episodio, ate provar o estado).
+    NSUInteger take=MIN(eligible.count,_serverRefusing ? 1 : _batchLimit);
     NSArray *batchEntries=[eligible subarrayWithRange:NSMakeRange(0,take)];
     // Id do lote estavel: gravado nas entradas na primeira tentativa e
     // reusado ate o servidor confirmar. Se a resposta se perder depois de
@@ -342,9 +465,19 @@
                 for (NSDictionary *entry in sentEntries) [self->_entries removeObject:entry];
                 [self persistQueue];
                 self->_consecutiveFailures=0;
-                self->_singleRefusalStreak=0;
-                self->_batchLimit=destinia_telemetry_queue::batchLimitAfterSuccess(self->_batchLimit);
+                self->_lastFailureWasNetwork=NO;
+                if (self->_serverRefusing) {
+                    // Ok de lote REAL: o servidor voltou. Sai do estado,
+                    // lote volta a 25, quarentenas voltam a ser elegiveis
+                    // e o ritmo de geracao volta ao normal.
+                    [self exitServerRefusing];
+                } else {
+                    self->_singleRefusalStreak=0;
+                    [self->_distinctRefusedIds removeAllObjects];
+                    self->_batchLimit=destinia_telemetry_queue::batchLimitAfterSuccess(self->_batchLimit);
+                }
                 self->_nextRetryAt=nil;
+                [self persistRefusingState];
                 if ([parsed[@"diagnostics_schema"] isEqual:@2] && !self->_supportsExtendedDiagnostics) {
                     self->_supportsExtendedDiagnostics=YES;
                     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"destinia.telemetry.schema2"];
@@ -363,12 +496,42 @@
                 // (guardado, nao apagado) ate o limite da sequencia; alem
                 // disso o problema e do servidor e volta a espera normal.
                 NSString *detail=[NSString stringWithFormat:@"servidor recusou (%@)",parsed[@"error"]];
-                if (sentEntries.count>1) {
+                self->_lastFailureWasNetwork=NO;
+                BOOL internalError=[parsed[@"error"] isEqual:@"erro_interno"];
+                if (self->_serverRefusing) {
+                    // Ja provado que e o servidor: nao quarentena, nao
+                    // divide de novo; sonda de 1 com espacamento longo
+                    // (1, 5, 15, 30, 30 min, jitter de +-20%).
+                    ++self->_episodeFailures;
+                    double wait=[self jittered:destinia_telemetry_queue::serverRefusingBackoffSeconds(self->_episodeFailures)];
+                    self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:wait];
+                    [self persistRefusingState];
+                    self->_status=[NSString stringWithFormat:@"Servidor recusando os relatorios (erro_interno). Falta atualizar o servidor; %lu relatorio(s) guardado(s), nada perdido. Nova tentativa automatica em %.0f min, ou na hora pelo Testar e ativar.",(unsigned long)self->_entries.count,wait/60.0];
+                    [self refreshShortStatus];
+                    [self scheduleRetryAfter:wait];
+                } else if (sentEntries.count>1) {
                     self->_batchLimit=destinia_telemetry_queue::batchLimitAfterServerRefusal(self->_batchLimit);
                     self->_status=[NSString stringWithFormat:@"Falha de envio (%@). %lu relatorio(s) guardado(s); nova tentativa automatica em 5 s com lote menor (%lu) ou quando a conexao voltar.",detail,(unsigned long)self->_entries.count,(unsigned long)self->_batchLimit];
                     self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:5];
+                    [self persistRefusingState];
                     [self refreshShortStatus];
                     [self scheduleRetryAfter:5];
+                } else if (internalError &&
+                           [self noteDistinctRefusal:sentEntries.firstObject]) {
+                    // 3a recusa erro_interno distinta em lote de 1: e o
+                    // servidor, nao relatorio envenenado. Entra no estado
+                    // "servidor recusando", solta as quarentenas (eram
+                    // inocentes) e espaça as sondas. Nada e apagado.
+                    self->_serverRefusing=YES;
+                    self->_episodeFailures=1;
+                    self->_batchLimit=1;
+                    [self clearQuarantines];
+                    double wait=[self jittered:destinia_telemetry_queue::serverRefusingBackoffSeconds(1)];
+                    self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:wait];
+                    [self persistRefusingState];
+                    self->_status=[NSString stringWithFormat:@"Servidor recusando os relatorios (erro_interno). Falta atualizar o servidor; %lu relatorio(s) guardado(s), nada perdido. Nova tentativa automatica em %.0f min, ou na hora pelo Testar e ativar.",(unsigned long)self->_entries.count,wait/60.0];
+                    [self refreshShortStatus];
+                    [self scheduleRetryAfter:wait];
                 } else {
                     ++self->_singleRefusalStreak;
                     if (destinia_telemetry_queue::shouldQuarantine(sentEntries.count,self->_singleRefusalStreak)) {
@@ -382,12 +545,14 @@
                         }
                         self->_status=[NSString stringWithFormat:@"Falha de envio (%@). 1 relatorio isolado em quarentena; seguindo com os demais. %lu relatorio(s) guardado(s).",detail,(unsigned long)self->_entries.count];
                         self->_nextRetryAt=nil;
+                        [self persistRefusingState];
                         [self refreshShortStatus];
                         [self send];
                     } else {
                         ++self->_consecutiveFailures;
                         double wait=destinia_telemetry_queue::backoffSeconds(self->_consecutiveFailures);
                         self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:wait];
+                        [self persistRefusingState];
                         self->_status=[NSString stringWithFormat:@"Falha de envio (%@). %lu relatorio(s) guardado(s); nova tentativa automatica em %.0f s ou quando a conexao voltar.",detail,(unsigned long)self->_entries.count,wait];
                         [self refreshShortStatus];
                         [self scheduleRetryAfter:wait];
@@ -395,8 +560,12 @@
                 }
             } else {
                 ++self->_consecutiveFailures;
-                double wait=destinia_telemetry_queue::backoffSeconds(self->_consecutiveFailures);
+                self->_lastFailureWasNetwork=(error!=nil);
+                double wait=self->_serverRefusing
+                    ? [self jittered:destinia_telemetry_queue::serverRefusingBackoffSeconds(MAX(self->_episodeFailures,(NSUInteger)1))]
+                    : destinia_telemetry_queue::backoffSeconds(self->_consecutiveFailures);
                 self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:wait];
+                [self persistRefusingState];
                 NSString *detail=error
                     ? [NSString stringWithFormat:@"rede (codigo %ld)",(long)error.code]
                     : code!=200
@@ -442,8 +611,15 @@
     dispatch_sync(_queue, ^{
         NSUInteger quarantined=0;
         for (NSDictionary *entry in self->_entries) if ([entry[@"quarantined"] boolValue]) ++quarantined;
-        result=[NSString stringWithFormat:@"%@\nAguardando envio: %lu%@%@",
-            self->_status,(unsigned long)self->_entries.count,
+        NSString *refusingDetail=@"";
+        if (self->_serverRefusing) {
+            double minutes=self->_nextRetryAt
+                ? MAX(0.0,[self->_nextRetryAt timeIntervalSinceNow]/60.0) : 0;
+            refusingDetail=[NSString stringWithFormat:@"\nServidor recusando \u2014 falta atualizar o servidor (%lu guardados, nada perdido). Proxima tentativa automatica em %.0f min; Testar e ativar tenta na hora. Enquanto isso o jogo gera menos relatorios para a fila nao encher.",
+                (unsigned long)self->_entries.count,minutes];
+        }
+        result=[NSString stringWithFormat:@"%@%@\nAguardando envio: %lu%@%@",
+            self->_status,refusingDetail,(unsigned long)self->_entries.count,
             quarantined>0
                 ? [NSString stringWithFormat:@" (%lu em quarentena, guardado(s) no aparelho)",(unsigned long)quarantined]
                 : @"",
@@ -456,6 +632,8 @@
 - (void)disableSending {
     dispatch_async(_queue,^{
         ++self->_generation;self->_supportsExtendedDiagnostics=NO;self->_endpoint=@"";self->_token=@"";[self->_entries removeAllObjects];[self persistQueue];self->_status=@"Desativado.";
+        self->_serverRefusing=NO;self->_episodeFailures=0;self->_nextRetryAt=nil;
+        [self->_distinctRefusedIds removeAllObjects];[self persistRefusingState];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.endpoint"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.token"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.schema2"];
         [self refreshShortStatus];
     });
@@ -482,8 +660,22 @@
                     self->_supportsExtendedDiagnostics=[parsed[@"diagnostics_schema"] isEqual:@2];
                     [[NSUserDefaults standardUserDefaults] setBool:self->_supportsExtendedDiagnostics forKey:@"destinia.telemetry.schema2"];
                     self->_endpoint=e;self->_token=t;
-                    self->_consecutiveFailures=0;self->_singleRefusalStreak=0;
-                    self->_batchLimit=destinia_telemetry_queue::kBatchSize;self->_nextRetryAt=nil;
+                    self->_consecutiveFailures=0;
+                    // Teste com sucesso solta as quarentenas e tenta na
+                    // hora (retry manual). So sai do estado "servidor
+                    // recusando" se o servidor novo respondeu schema 2:
+                    // o servidor antigo passa no teste mas recusa o lote
+                    // real, e sair aqui reabriria o ciclo de acumulo.
+                    [self clearQuarantines];
+                    if (self->_supportsExtendedDiagnostics) {
+                        [self exitServerRefusing];
+                    } else if (!self->_serverRefusing) {
+                        self->_singleRefusalStreak=0;
+                        [self->_distinctRefusedIds removeAllObjects];
+                        self->_batchLimit=destinia_telemetry_queue::kBatchSize;
+                    }
+                    self->_nextRetryAt=nil;
+                    [self persistRefusingState];
                     self->_status=@"Conexao confirmada; envio ativo.";
                     [self refreshShortStatus];
                     // Manda na hora tudo que estava guardado esperando.

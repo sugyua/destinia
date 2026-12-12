@@ -30,6 +30,8 @@ extern "C" int destinia_game_touch(
 extern "C" void destinia_game_close(void);
 extern "C" void destinia_game_profile_next(void);
 extern "C" uint32_t destinia_game_single_mode_blocked(void);
+extern "C" int destinia_game_region_perf_snapshot(
+    double *msOut, uint64_t *callsOut, int capacity);
 extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_status(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_event(char *out,size_t capacity);
@@ -653,11 +655,35 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             self->_controller.fpsLabel.text=[NSString stringWithFormat:@"%.1f FPS",fps];
             self->_controller.cloudLabel.text=[self->_cloudTelemetry shortCloudStatus];
         });
+        // Build 50: tempo/chamadas por regiao do jogo na janela da
+        // amostra. Servidor antigo nao recebe estes campos (o formato
+        // legado filtra); servidor novo grava nas colunas ms_*/calls_*.
+        double regionMs[7]={};
+        uint64_t regionCalls[7]={};
+        destinia_game_region_perf_snapshot(regionMs,regionCalls,7);
+        NSString *regionEntry=[NSString stringWithFormat:
+            @"REGIONS frame=%u proc_new_action=%.1fms/%llu proc_skill=%.1fms/%llu move_monster=%.1fms/%llu proc_monster=%.1fms/%llu map_check=%.1fms/%llu m_paint=%.1fms/%llu draw_buff=%.1fms/%llu",
+            _frameIndex,
+            regionMs[0],(unsigned long long)regionCalls[0],
+            regionMs[1],(unsigned long long)regionCalls[1],
+            regionMs[2],(unsigned long long)regionCalls[2],
+            regionMs[3],(unsigned long long)regionCalls[3],
+            regionMs[4],(unsigned long long)regionCalls[4],
+            regionMs[5],(unsigned long long)regionCalls[5],
+            regionMs[6],(unsigned long long)regionCalls[6]];
+        _diagnosticLog.add([regionEntry UTF8String]);
         [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(_profiledFrames>0),
             @"profiled_frames":@(_profiledFrames),
             @"measured_frames":@(_measureFrames),
             @"work_over_budget_frames":@(_overBudgetFrames),
-            @"prep_peak_ms":@(_peakPreparationMs)}];
+            @"prep_peak_ms":@(_peakPreparationMs),
+            @"ms_proc_new_action":@(regionMs[0]),@"calls_proc_new_action":@(regionCalls[0]),
+            @"ms_proc_skill":@(regionMs[1]),@"calls_proc_skill":@(regionCalls[1]),
+            @"ms_move_monster":@(regionMs[2]),@"calls_move_monster":@(regionCalls[2]),
+            @"ms_proc_monster":@(regionMs[3]),@"calls_proc_monster":@(regionCalls[3]),
+            @"ms_map_check":@(regionMs[4]),@"calls_map_check":@(regionCalls[4]),
+            @"ms_m_paint":@(regionMs[5]),@"calls_m_paint":@(regionCalls[5]),
+            @"ms_draw_buff":@(regionMs[6]),@"calls_draw_buff":@(regionCalls[6])}];
         destinia::crashNoteStats(static_cast<uint32_t>(fps * 100),
                                  static_cast<uint32_t>(_peakArmMs * 100),
                                  static_cast<uint32_t>(DestiniaResidentMemoryMiB()));
@@ -680,6 +706,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             const uint64_t summaryDrops=_presentationDrops.load(std::memory_order_relaxed);
             const double summaryUiDelay=_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0;
             NSString *deepText=[NSString stringWithUTF8String:_deepTelemetry.summaryText().c_str()];
+            NSString *regionText=[regionEntry copy];
             dispatch_async(dispatch_get_main_queue(), ^{
                 NSString *crashPrefix = self->_lastCrashSummary
                     ? [NSString stringWithFormat:@"%@\n\n", self->_lastCrashSummary]
@@ -694,6 +721,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
                     @"RAM: %.1f MiB\n"
                     @"Bateria: %.0f%%\n"
                     @"Quedas de apresentacao: %llu | atraso UI %.2f ms\n"
+                    @"%@\n"
                     @"\n%@",
                     crashPrefix,
                     summaryFps,summaryUiFps,summaryAvgArm,summaryPeakArm,summaryAvgPrep,
@@ -703,6 +731,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
                     DestiniaResidentMemoryMiB(),
                     UIDevice.currentDevice.batteryLevel*100.0f,
                     (unsigned long long)summaryDrops,summaryUiDelay,
+                    regionText,
                     deepText];
             });
         }
