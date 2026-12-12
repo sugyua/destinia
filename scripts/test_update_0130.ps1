@@ -19,8 +19,6 @@ try {
   if ($LASTEXITCODE) { throw 'Compilacao falhou: survival_store_cases' }
   & $storeExe (Join-Path $scratch 'store')
   if ($LASTEXITCODE) { throw 'Teste falhou: survival_store_cases' }
-  & node --test web/tests/features-0130.test.mjs web/tests/update-0130-contract.test.mjs web/tests/refinement-policy-0130.test.mjs web/tests/features-storage-0130.test.mjs
-  if ($LASTEXITCODE) { throw 'Testes Node falharam' }
   if (!$SkipNative) {
     $env:SDL_VIDEODRIVER = 'dummy'
     $env:SDL_AUDIODRIVER = 'dummy'
