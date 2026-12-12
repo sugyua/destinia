@@ -96,7 +96,7 @@ static int codexNativeTouchX=0,codexNativeTouchY=0;
 static bool codexMenuVisible() {
  if(!codexAvailable || !exportsMap.count("Game") || !exportsMap.count("GameUI"))return false;
  const auto ui=exportsMap.at("GameUI");const auto state=rd32(ui+0x7c);
- return rd16(exportsMap.at("Game")+0x4854)==16 && rd16(ui+0x76)>=2 && (state&0x0fffffff)<=1 && (state>>28)<=8;
+ return rd16(exportsMap.at("Game")+0x4854)==16 && rd16(ui+0x76)>=2 && (state&0x0fffffff)<=2 && (state>>28)<=8;
 }
 static bool codexSelectNativeTab(int tab){
  CodexNativeMenuGuard bypass;
@@ -228,21 +228,28 @@ static bool codexDrainNativeMenu(){
  catch(...){codexNativeMenuDraining=false;throw;}
  codexNativeMenuDraining=false;return ok;
 }
-// Suppress only the original top-bar hand. The painter relocates the same sprite.
-// Body cursors and off-screen sprite extraction keep their original ARM path.
-static void codexTopHandHook(uc_engine*,uint64_t,uint32_t,void*){
- const auto oy=(SCREEN_H-240)/2;u32 lr=0;uc_reg_read(uc,UC_ARM_REG_LR,&lr);
- if(R(3)==exportsMap.at("MMain")+12&&int32_t(R(2))>=oy&&int32_t(R(2))<oy+40&&
-    (lr&~1u)>=(exportsMap.at("GameUI_drawMainMenu")&~1u)&&(lr&~1u)<(exportsMap.at("GameUI_drawMainMenu")&~1u)+8400)
-  uc_reg_write(uc,UC_ARM_REG_PC,&lr);
-}
+// Suppress the original top-bar background, tab icons, and hand pointer.
+// The native ARM loop (0x323aa..0x32498) updates registers/state, while our hooks skip the 4 bl draw calls:
+// 1) 0x323c8: bl _drawRefelctBox (original 9-tab background bar)
+// 2) 0x3242a: bl Grp_drawWImage (inactive tab icons)
+// 3) 0x3246a: bl Grp_drawWImage (active tab icon)
+// 4) 0x3248c: bl GameUI_drawPointer (original top-bar selected hand pointer)
+// By replacing these 4 Thumb BL calls with NOPs directly in memory, we guarantee with 100% certainty
+// that ARM never executes them, bypassing any Unicorn TCG basic block hook limitations.
+// NativeCodexPainter then cleanly draws the entire 10-tab expanded bar and pointer with zero overlap.
 static void installCodex() {
   std::vector<uint8_t> library,table;
   if(!readFile(soPath,library)) return;
   uint64_t fingerprint=14695981039346656037ull;for(auto b:library) fingerprint=(fingerprint^b)*1099511628211ull;
   if(fingerprint!=0x74b2547839b88777ull || !exportsMap.count("Game")) {hostReport("[codex] Biblioteca diferente da original verificada; observador desativado.\n");return;}
   try {
-    {uc_hook hook;const auto at=exportsMap.at("Grp_drawWImage")&~1u;if(uc_hook_add(uc,&hook,UC_HOOK_CODE,reinterpret_cast<void*>(codexTopHandHook),nullptr,at,at)!=UC_ERR_OK)throw std::runtime_error("Falha ao alinhar cursor da barra.");}
+    // 00 bf 00 bf = two 16-bit Thumb NOPs (replaces 32-bit BL instruction)
+    const uint16_t thumbNops[2] = { 0xbf00, 0xbf00 };
+    const u32 drawCallsToNop[] = { SO_BASE + 0x323c8, SO_BASE + 0x3242a, SO_BASE + 0x3246a, SO_BASE + 0x3248c };
+    for(u32 addr : drawCallsToNop) {
+      if(!wr(addr, thumbNops, sizeof(thumbNops)))
+        throw std::runtime_error("Falha ao gravar NOPs nas chamadas de desenho das abas.");
+    }
     if(!readFile(assetsDir+"/mon_data_en.gdt",table)) throw std::runtime_error("Tabela de monstros ausente.");
     codex.readNames(table);
     try {codex.load(fs::path(saveDir)/"codex-v1.txt");}

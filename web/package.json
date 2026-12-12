@@ -1,9 +1,0 @@
-{
-  "name": "destinia-web-experimental",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test tests/*.test.mjs"
-  },
-  "version": "0.13.0-beta"
-}

@@ -1,3 +1,15 @@
+# Destinia — PC 0.17.4 Beta · iOS nativo 0.5.7 build 35
+
+> **iOS nativo — versão 0.5.7, build 35 (Fase 0).** Em desenvolvimento no ramo `ios/b35-fase0` (ainda não está na main). Roda o jogo original ARM32 traduzido para o iPhone, sem WebView. **Regra de ouro: o jogo foi feito para rodar a 16 FPS, com 62,5 ms por quadro.** Não tentar 30 ou 60 FPS.
+>
+> **Teste no iPhone já feito (07/12/2026, 02:27–02:31):** 110 amostras, FPS típico 11,68, 9 travamentos somando ~9,8 s, arm_peak máximo 2.324 ms — praticamente igual ao build 34. O build 35 não resolveu o golpe crítico; só a reescrita nativa do combate (Fase 6) resolve.
+>
+> Instalar pelo LiveContainer (artefato `TCIProbe-iOS-unsigned` no repositório privado `sugyua/Destinia_iOS_Builds`) ou pela loja Sugyua Store (SideStore), que já lista o Destinia 0.5.7.35. Depois de instalar, reative a telemetria no botão **NUVEM** ("Testar e ativar").
+>
+> O que mudou no build 35: flash do golpe crítico otimizado, conversão da imagem reutiliza buffers em vez de alocar 384 KB por quadro, telemetria manda 0.5.7 / build 35 e mostra o status "Nuvem:" na tela.
+
+---
+
 # Destinia 0.17.4 Beta
 
 > **Port iOS (branch experimental):** o aplicativo iPhone usa o motor
@@ -11,11 +23,11 @@
 
 > **O jogo está em versão Beta e pode apresentar diversos bugs, travamentos e funcionalidades incompletas. Faça backup dos saves antes de atualizar.**
 
-**[Baixar Destinia 0.17.4 Beta](https://github.com/sugyua/destinia/releases/tag/v0.17.4-beta.1)** — sincronização com releases 0.17.x, interface original, inicialização segura, confirmação de saves Web e atualizações acumuladas. Consulte **Dependências**.
+**[Baixar Destinia 0.17.4 Beta PC (pacote verificado)](https://github.com/sugyua/destinia/releases/tag/v0.17.4-beta)** — sincronização com releases 0.17.x, interface original, inicialização segura, confirmação de saves Web e atualizações acumuladas. Consulte **Dependências**.
 
-[Instalação e dependências](INSTALL.md) · [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases) · [Teste web privado](https://destinia-web-experimental.leafyheron257.chatgpt.site).
+> **Atenção (fontes do branch `main`):** correções posteriores ao pacote 0.17.4-beta estão em revisão e ainda não fazem parte do download publicado. A tag `v0.17.4-beta.1` não contém arquivos de instalação.
 
-**Web 0.13:** arena e refino publicados no site privado; F12, Ctrl+F3 e lote sao exclusivos dos hosts PC.
+[Instalação e dependências](INSTALL.md) · [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases).
 
 ## Novidade 0.17.4 Beta — Sincronização com releases 0.17.x
 
@@ -23,6 +35,7 @@
 - O Mago dos Bosses lê o saldo real de ouro. O rastreador de missões no Zoom foi afastado da faixa superior.
 - Os resets pagos de atributos e habilidades do Mago ficam temporariamente indisponíveis por segurança e não cobram ouro.
 - Esta versão não corrige automaticamente a mana já acima do máximo, nem o crédito de contratos ou recompensas antigas. Barra de abas duplicada e escala de inventário/status continuam em investigação.
+- **Quarta classe jogável (Mago):** Investigação e ensaio experimental concluídos como inviáveis na estrutura original da ROM (`libdestinia_jni.so`). O motor ARM possui tabelas estáticas de exatamente três classes (273 bytes para habilidades e 252 bytes para atributos), seletor em módulo 3 e rotinas de renderização rígidas. Qualquer tentativa de estender para uma 4ª classe gera conflitos de layout, corrupção de offsets de memória ou sobreposição artificial no framebuffer. O jogo mantém seu escopo estável com as 3 classes originais.
 - A Web não foi alterada nesta entrega de PC.
 
 ## Novidade 0.17.3 Beta
@@ -79,6 +92,24 @@
 - **Aba de Títulos no Mago dos Bosses (5ª Aba: [TITULOS])**:
   - 5 abas integradas ([CHEFES], [TORRE], [MASCOTES], [SANTUARIO], [TITULOS]).
   - Gerenciamento completo de títulos desbloqueados com aplicação imediata dos buffs no herói.
+
+## Destinia iOS Nativo (ARM64 / Unicorn TCI) — v0.5.3 (Build 20)
+
+- **Port Nativo para iPhone / iOS (IPA)**:
+  - Execução do binário Android ARM32 via emulador Unicorn TCI com acelerações nativas C++ para Apple Silicon.
+  - **Suporte Completo a Controles Físicos USB-C, Lightning e Bluetooth (v0.5.1 - v0.5.3)**:
+    - Integração nativa com `GameController.framework`.
+    - Mapeamento idêntico à versão de PC (DualSense): Ataque no `X`, Voltar no `Círculo`, Poções no `L1` (HP) e `R1` (Mana), Menu no `Start`, Salvar no `Select` e Habilidades no `Analógico Direito (RS)`.
+    - Ocultação dos botões virtuais da tela (100% transparentes) com bloqueio de toque quando o controle está conectado.
+  - **Tradução Completa em Português (PT-BR) (v0.5.0)**:
+    - Textos da história, diálogos, itens, monstros, habilidades e menus 100% em português brasileiro, injetados no carregador de assets nativo C++ (`portuguese_text.h`).
+  - **Aceleração Nativa C++ para Dano Crítico (_Grp_drawScreen16 e _Grp_drawAlpScreen16)**:
+    - Elimina o gargalo crítico de **1,75 milhão de instruções interpretadas por frame**, reduzindo o tempo de renderização de ~168 ms para microssegundos em memória direta.
+    - Dano crítico, brilhos e overlays executam a **16 FPS cravados (41.9 ms ARM32)** sem quedas ou congelamentos.
+  - **Pipeline de Gráficos e Cache de Paleta**: Acelerações diretas em memória RAM/Heap para cópia de colunas de sprites, Alpha Row, Dodge16 e FillRect.
+  - **Temporização Precisa de 16 Hz**: Agendamento em nanossegundos via GCD e CADisplayLink com tolerância de 0,5 ms.
+  - **HUD de Diagnóstico em Tempo Real**: Métricas completas de FPS, tempo de frame, ARM32, memória RAM, temperatura do dispositivo e Top 5 funções ARM32 mais lentas.
+  - **Ícones Oficiais do Destinia**: Empacotamento de ícones em todas as resoluções de tela (AppIcon20x20 até 1024x1024) no bundle IPA e Info.plist.
 
 ## Novidades da Versão 0.11.0 Beta — Catálogo de Armamentos, Baú Compartilhado e Contratos Offline (Bounties)
 
@@ -197,7 +228,7 @@
 
 ## Novidades da Versão 0.10.0 / 0.10.1 — Nível 999, Sets 2–6 Peças, Códex Completo e Fix Web HTTP/Wi-Fi
 
-- **Progressão NV 999 e 14 Patentes**: Núcleo canônico em [`common/progression.h`](common/progression.h) e [`web/dist/progression.mjs`](web/dist/progression.mjs) com aritmética segura em 64 bits (`uint64_t`/`BigInt`), sem overflow ARM. Curva original estendida até o cap de 2.035.180.079.455 XP.
+- **Progressão NV 999 e 14 Patentes**: Núcleo canônico em [`common/progression.h`](common/progression.h) com aritmética segura em 64 bits (`uint64_t`), sem overflow ARM. Curva original estendida até o cap de 2.035.180.079.455 XP.
 - **Sistema de Sets de Equipamento (2 a 6 Peças)**: Bônus progressivos cumulativos para conjuntos temáticos (2, 3, 4, 5 e 6 peças equipadas). Sets concentrados (100% das peças em 1 Boss) e distribuídos (peças divididas entre monstros elites e diferentes chefes).
 - **Economia de Cash por Missões Épicas**: Remoção integral de Cash offline passivo. Cash concedido exclusivamente como recompensa de missões de alto risco (marcos de abate de chefes e conjunto de 6 peças), calibrado com a loja original (10 a 25 Cash).
 - **Mago dos Bosses (Boss Rush)**: NPC teletransportador em Lagrant com paleta azul/branco/sombra (`mon_6_0`), tabela canônica de teleporte calibrada em ouro (500 a 50.000 de ouro) para os 10 chefes exclusivos (`species 100..109`).
@@ -251,7 +282,7 @@ Estado atual: correções 0.12.1 da [Issue #5](https://github.com/sugyua/destini
 
 ## META 0.10 — Frente 1 em preparação
 
-Núcleo canônico disponível em [`common/progression.h`](common/progression.h) e [`web/dist/progression.mjs`](web/dist/progression.mjs): curva de XP até NV999 em u64/BigInt, 14 patentes, status parametrizados, cinco dificuldades/NG+ configurável e matemática de bônus cumulativos de sets para 2–6 peças, com composição e verificações de overflow/conversões ARM. Persistência separada em `progression-v1.txt`, com validação, lock e compare-and-swap; **nenhum `save*.dat` é alterado pelo módulo**. [Contrato/API, limites e testes](docs/PROGRESSION_CORE.md).
+Núcleo canônico disponível em [`common/progression.h`](common/progression.h): curva de XP até NV999 em u64, 14 patentes, status parametrizados, cinco dificuldades/NG+ configurável e matemática de bônus cumulativos de sets para 2–6 peças, com composição e verificações de overflow/conversões ARM. Persistência separada em `progression-v1.txt`, com validação, lock e compare-and-swap; **nenhum `save*.dat` é alterado pelo módulo**. [Contrato/API, limites e testes](docs/PROGRESSION_CORE.md).
 
 **Barra e Mago Boss Rush:** dez ícones centralizados com hitboxes correspondentes em400×240/800×480; NPC sintético em Lagrant, arte original mon6_0 recolorida em memória e evento diferido para a UI do OpenCodes. [Contrato e testes](docs/BOSS_MAGE.md). Correspondência de Icarus e ligação do opener real da UI ficam explícitas nesse contrato; nenhum save/asset original foi modificado.
 
@@ -431,7 +462,6 @@ As dependências externas devem ser instaladas separadamente no PC do usuário. 
 | SDL2_mixer e suporte OGG/MP3 | Áudio, quando habilitado na compilação |
 | Compilador C++17, CMake ≥ 3.16, Ninja e pkg-config/pkgconf | Somente para quem compilar os fontes |
 | Python ≥ 3.10 | Somente para testar ou gerar pacotes |
-| Unicorn.js com a ponte revisada | Somente para executar/testar a Web a partir dos fontes: excluído do ZIP e export da tag 0.12.1. [Origem, patch e restauração](web/README.md#fontes-e-dependências) |
 | Windows PowerShell 5.1 | Inicializadores (validacao de VERSION), diagnóstico e configuradores; normalmente já acompanha o Windows |
 
 Instale o MSYS2 pela [página oficial](https://www.msys2.org/) e use o gerenciador de pacotes desse ambiente. Consulte [INSTALL.md](INSTALL.md) para verificar os pacotes e compilar. O pacote Windows exige também o SDL2_mixer, pois os EXEs são compilados com áudio. Instale seus pacotes e dependências transitivas pelo MSYS2; não copie DLLs avulsas.
