@@ -1,10 +1,10 @@
-# Instalação e compilação — Destinia 0.9.2 Beta
+# Instalação e compilação — Destinia 0.17.4 Beta
 
 > **Versão Beta: pode conter diversos bugs. Faça backup dos saves. Publicação aprovada pelo autor; campanha manual no Windows ainda pendente.**
 
 ## Abrir a versão atual sem arquivos BAT
 
-Para a **0.9.2 Beta**, baixe `destinia-0.9.2-beta-windows-x64.zip` na [página de Releases](https://github.com/sugyua/destinia/releases), extraia-o inteiro em uma pasta e deixe a pasta `game` original no mesmo nível de `VERSION`.
+Para a **0.17.4 Beta**, baixe `destinia-0.17.4-beta-windows-x64.zip` na [release `v0.17.4-beta`](https://github.com/sugyua/destinia/releases/tag/v0.17.4-beta) (02/11/2026), extraia-o inteiro em uma pasta e deixe a pasta `game` original no mesmo nível de `VERSION`. A tag `v0.17.4-beta.1` não contém arquivos de instalação, e correções posteriores na `main` ainda não fazem parte do download publicado (a versão/status atual fica na tabela do [README](README.md)).
 
 Na **raiz** da pasta extraída, execute `Destinia.exe` (normal) ou `Destinia Zoom.exe` (zoom). Eles encontram e iniciam os hosts em `host/build` e `host_zoom/build`, usando as DLLs MSYS2 UCRT64 instaladas separadamente. Os launchers verificam o arquivo VERSION e exibem mensagem se algum host ou dependência estiver ausente. Não inclua DLLs baixadas de fontes avulsas.
 
@@ -12,8 +12,8 @@ O ZIP de fontes contém `launcher/main.go` mas não contém nenhum EXE pronto. O
 
 ## Pacotes
 
-- `destinia-0.9.2-beta-windows-x64.zip`: **quatro EXEs Windows x64** — `Destinia.exe` e `Destinia Zoom.exe` na raiz, mais `destinia_host.exe` em cada subpasta —, BATs para suporte, configuradores e documentação. **Não precisa compilar.**
-- `destinia-0.9.2-beta-source.zip`: fontes (incluindo `launcher/main.go`), testes, compilador BAT e documentação para desenvolvimento; sem EXEs.
+- `destinia-0.17.4-beta-windows-x64.zip`: **quatro EXEs Windows x64** — `Destinia.exe` e `Destinia Zoom.exe` na raiz, mais `destinia_host.exe` em cada subpasta —, BATs para suporte, configuradores e documentação. **Não precisa compilar.**
+- `destinia-0.17.4-beta-source.zip`: fontes (incluindo `launcher/main.go`), testes, compilador BAT e documentação para desenvolvimento; sem EXEs.
 - Cada pacote acompanha `.sha256`. Não inclui dados do APK, saves pessoais, DLLs, instaladores ou ferramentas externas. A compilação da versão atual é verificada pelo workflow Windows do repositório; os resultados específicos constam da Release e de seus logs.
 
 ## Dependências de execução
@@ -24,7 +24,7 @@ Instale separadamente o [MSYS2](https://www.msys2.org/), usando o ambiente **UCR
 pacman -S --needed mingw-w64-ucrt-x86_64-SDL2 mingw-w64-ucrt-x86_64-SDL2_mixer mingw-w64-ucrt-x86_64-unicorn mingw-w64-ucrt-x86_64-zlib
 ```
 
-As compilações da `main` com miniaturas no Códex também precisam de **zlib UCRT64**, instalada pelo comando acima; sua DLL fica no MSYS2 e não acompanha os pacotes. O gerenciador instala também as dependências transitivas. Não misture DLLs de MSYS, MINGW64 e UCRT64. SDL2/Unicorn e suas bibliotecas de execução são obrigatórios; os EXEs da 0.6 são compilados com SDL2_mixer e também precisam de suas DLLs. Não baixe DLLs avulsas: use os pacotes do mesmo ambiente. Os inicializadores acrescentam `C:\msys64\ucrt64\bin` ao PATH apenas naquele processo.
+As compilações da `main` com miniaturas no Códex também precisam de **zlib UCRT64**, instalada pelo comando acima; sua DLL fica no MSYS2 e não acompanha os pacotes. O gerenciador instala também as dependências transitivas. Não misture DLLs de MSYS, MINGW64 e UCRT64. SDL2/Unicorn e suas bibliotecas de execução são obrigatórios; os EXEs publicados são compilados com SDL2_mixer e também precisam de suas DLLs. Não baixe DLLs avulsas: use os pacotes do mesmo ambiente. Os inicializadores acrescentam `C:\msys64\ucrt64\bin` ao PATH apenas naquele processo.
 
 Se o MSYS2 estiver em outro local, defina `DESTINIA_MSYS2_ROOT`, por exemplo no Prompt:
 
@@ -58,7 +58,7 @@ destinia/
     res/raw/...
 ```
 
-A biblioteca ARM e os assets são necessários para iniciar; `res/raw` fornece música e efeitos. O host não executa classes.dex, manifesto Android nem certificados. Os inicializadores verificam a identificação `Destinia 0.6 Beta` antes de abrir o jogo.
+A biblioteca ARM e os assets são necessários para iniciar; `res/raw` fornece música e efeitos. O host não executa classes.dex, manifesto Android nem certificados. Os inicializadores verificam a identificação da versão (arquivo `VERSION`, hoje `0.17.4`) antes de abrir o jogo.
 
 ## Compilar os fontes
 
@@ -69,7 +69,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w
 pkg-config --modversion sdl2 unicorn SDL2_mixer zlib
 ```
 
-Feche o jogo e abra **Compilar Destinia.bat**. O duplo clique compila ambos os hosts; os argumentos `host`, `host_zoom` e `ambos` selecionam o alvo. O BAT usa o MSYS2 já instalado, preserva os códigos de falha e não apaga caches ou saves nem instala ferramentas.
+Feche o jogo e abra **Compilar Destinia.bat** (na `main` atual também há os equivalentes **Compilar Destinia.ps1** e **Testar Destinia.ps1**, que ainda não estão no ZIP publicado da 0.17.4). O duplo clique compila ambos os hosts; os argumentos `host`, `host_zoom` e `ambos` selecionam o alvo. O BAT usa o MSYS2 já instalado, preserva os códigos de falha e não apaga caches ou saves nem instala ferramentas.
 
 Alternativa no terminal UCRT64, na raiz do projeto:
 
@@ -101,7 +101,7 @@ Para testar separadamente, faça uma cópia completa do save e use, por exemplo:
 
 Consulte [PREFERENCIAS.md](docs/PREFERENCIAS.md). Normal abre em janela 1200×720 por padrão; zoom abre em tela cheia proporcional, com janela 800×480 ao alternar por F11. Modo e tamanho são lembrados ao fechar normalmente. Em 3440×1440 a imagem ocupa **2400×1440**, centralizada, com 520 pixels de margem em cada lado. Cliques nas barras não acionam o jogo.
 
-O zoom mantém framebuffer 800×480, mapas pequenos centralizados, fundo cinza, UI nativa menor e contador de XP ajustado. Normal continua 400×240. A 0.6 não altera câmera, UI nativa, progressão, itens ou ritmo da simulação.
+O zoom mantém framebuffer 800×480, mapas pequenos centralizados, fundo cinza, UI nativa menor e contador de XP ajustado. Normal continua 400×240. O zoom não altera câmera, UI nativa, progressão, itens ou ritmo da simulação.
 
 Por padrão: WASD/setas movem; Enter/Z/espaço confirmam; Esc/X voltam; I/C abrem menu; F5 envia comando de save; Shift acelera; F10 pausa/retoma. Os perfis permitem remapear teclas e botões. F9 é reservado ao trace do zoom (`--trace-viewport`); F11 alterna tela cheia. Pausa automática e silêncio sem foco são opcionais e começam desativados.
 
