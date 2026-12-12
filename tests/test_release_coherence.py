@@ -10,7 +10,9 @@ class ReleaseCoherence(unittest.TestCase):
         self.assertEqual(json.loads((ROOT/'release/manifest.json').read_text())['version'],v)
         readme=(ROOT/'README.md').read_text(encoding='utf-8')
         self.assertTrue(readme.splitlines()[0].startswith('# Destinia'))
-        self.assertIn('PC '+v+' Beta',readme.splitlines()[0])
+        # DES-12/DES-13: a versao vive na tabela "Status atual (fonte unica)"
+        # do topo do README, nao mais no titulo (antes duplicava e divergia).
+        self.assertIn('**'+v+' Beta**','\n'.join(readme.splitlines()[:40]))
         self.assertIn('/releases/tag/v'+v+'-beta','\n'.join(readme.splitlines()[:40]))
         self.assertIn('## '+v+' Beta',(ROOT/'CHANGELOG.md').read_text(encoding='utf-8'))
         for host in ['host','host_zoom']:
