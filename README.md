@@ -20,9 +20,7 @@
 
 > **Atenção (fontes do branch `main`):** correções posteriores ao pacote 0.17.4-beta estão em revisão e ainda não fazem parte do download publicado. A tag `v0.17.4-beta.1` não contém arquivos de instalação.
 
-[Instalação e dependências](INSTALL.md) · [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases) · [Teste web privado](https://destinia-web-experimental.leafyheron257.chatgpt.site).
-
-**Web 0.13:** arena e refino publicados no site privado; F12, Ctrl+F3 e lote sao exclusivos dos hosts PC.
+[Instalação e dependências](INSTALL.md) · [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases).
 
 ## Novidade 0.17.4 Beta — Sincronização com releases 0.17.x
 
