@@ -90,6 +90,7 @@ static destinia::UiRenderer uiRenderer;
 #include <thread>
 #include <vector>
 #include "../common/runtime_support.h"
+#include "../common/unicorn_check.h"
 #include "../common/elf_image.h"
 #include "../common/player_controls.h"
 using destinia::hostReport;
@@ -919,8 +920,9 @@ static bool loadSo(const std::string& path) {
       std::memcpy(image.bytes.data()+r.offset,&value,4);
     }
     const u32 span=static_cast<u32>(image.bytes.size());
-    if (uc_mem_map(uc,SO_BASE,span,UC_PROT_ALL)!=UC_ERR_OK || !wr(SO_BASE,image.bytes.data(),span)) {
-      hostReport("[host] Falha ao mapear/carregar a .so\n"); return false;
+    destinia::requireUnicorn(uc_mem_map(uc,SO_BASE,span,UC_PROT_ALL),"uc_mem_map",SO_BASE,span);
+    if (!wr(SO_BASE,image.bytes.data(),span)) {
+      hostReport("[host] uc_mem_write falhou ao carregar a .so\n"); return false;
     }
     loadedSoSpan=span;
     hostReport("[host] .so carregada: %u KB, %zu simbolos exportados\n",span/1024,exportsMap.size());
@@ -1286,23 +1288,13 @@ static int runHost(int argc, char** argv) {
   }
   if (soPath.empty()) soPath = gameDir + "/lib/armeabi/libdestinia_jni.so";
   assetsDir = gameDir + "/assets";
-  fs::create_directories(saveDir);
-  if(!saveLock.acquire(fs::path(saveDir)/".destinia.lock")) {
-    hostReport("[host] Nao foi possivel travar a pasta de save: outro jogo pode estar aberto ou falta acesso.\n"); return 1;
-  }
-  destinia::verifySaveMode(saveDir,preferences.gameMode);
-  hostReport("[host] Modo de jogo: %s\n",preferences.gameMode.c_str());
-  saveTransaction.configure(saveDir);
-  saveTransaction.recover();
-  const auto backup=destinia::backupSave(saveDir);
-  hostReport("[host] Backup: %s\n",backup.empty()?"nenhum progresso anterior para copiar":backup.string().c_str());
-
-  if (uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc) != UC_ERR_OK) { hostReport("uc_open falhou\n"); return 1; }
-  uc_mem_map(uc, HEAP_BASE, HEAP_SIZE, UC_PROT_ALL);
-  uc_mem_map(uc, STUB_BASE, STUB_COUNT * 4, UC_PROT_ALL);
-  uc_mem_map(uc, MAGIC_RET & ~0xFFFu, 0x1000, UC_PROT_ALL);
-  uc_mem_map(uc, DATA_BASE, DATA_SIZE, UC_PROT_ALL);
-  uc_mem_map(uc, STACK_BASE, STACK_SIZE, UC_PROT_ALL);
+  destinia::requireUnicorn(uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc), "uc_open");
+  const struct { u32 address; u32 size; } regions[] = {
+      {HEAP_BASE, HEAP_SIZE}, {STUB_BASE, STUB_COUNT * 4},
+      {MAGIC_RET & ~0xFFFu, 0x1000}, {DATA_BASE, DATA_SIZE}, {STACK_BASE, STACK_SIZE}};
+  for (const auto& region : regions)
+    destinia::requireUnicorn(uc_mem_map(uc, region.address, region.size, UC_PROT_ALL),
+                             "uc_mem_map", region.address, region.size);
 
   std::vector<u32> bx(STUB_COUNT, 0xE12FFF1E);  // "bx lr" em cada stub
   wr(STUB_BASE, bx.data(), bx.size() * 4);
@@ -1329,8 +1321,13 @@ static int runHost(int argc, char** argv) {
     hostReport("[host] Nao foi possivel ocultar controles: biblioteca ARM incompativel ou falha nos hooks.\n");return 1;
   }
   hostReport("[host] Controles virtuais durante gameplay: %s\n",preferences.virtualControls?"visiveis":"ocultos (teclado/controle e menus preservados)");
-  uc_hook hk; uc_hook_add(uc, &hk, UC_HOOK_CODE, (void*)stubHook, nullptr, STUB_BASE, STUB_BASE + STUB_COUNT * 4 - 1);
-  uc_hook hk2; uc_hook_add(uc, &hk2, UC_HOOK_CODE, (void*)stubHook, nullptr, MAGIC_RET, MAGIC_RET + 3);
+  uc_hook hk, hk2;
+  destinia::requireUnicorn(uc_hook_add(uc, &hk, UC_HOOK_CODE, (void*)stubHook, nullptr,
+                                       STUB_BASE, STUB_BASE + STUB_COUNT * 4 - 1),
+                           "uc_hook_add", STUB_BASE, STUB_COUNT * 4);
+  destinia::requireUnicorn(uc_hook_add(uc, &hk2, UC_HOOK_CODE, (void*)stubHook, nullptr,
+                                       MAGIC_RET, MAGIC_RET + 3),
+                           "uc_hook_add", MAGIC_RET, 4);
   if (exportsMap["Game"] != SO_BASE + 0x77EE0 || exportsMap["curMapData"] != SO_BASE + 0x80B18) {
     hostReport("[host] Layout ARM incompativel com a camera do zoom.\n"); return 1;
   }
@@ -1353,11 +1350,23 @@ static int runHost(int argc, char** argv) {
   }
   if (fixMapEdge) {
     uc_hook hk3, hk4;
-    uc_hook_add(uc, &hk3, UC_HOOK_CODE, (void*)mapEdgeHook, nullptr, SO_BASE + 0xBB90, SO_BASE + 0xBB90);
-    uc_hook_add(uc, &hk4, UC_HOOK_CODE, (void*)mapEdgeHook, nullptr, SO_BASE + 0xB4BC, SO_BASE + 0xB4BC);
+    destinia::requireUnicorn(uc_hook_add(uc, &hk3, UC_HOOK_CODE, (void*)mapEdgeHook, nullptr, SO_BASE + 0xBB90, SO_BASE + 0xBB90), "uc_hook_add");
+    destinia::requireUnicorn(uc_hook_add(uc, &hk4, UC_HOOK_CODE, (void*)mapEdgeHook, nullptr, SO_BASE + 0xB4BC, SO_BASE + 0xB4BC), "uc_hook_add");
     uc_hook hk5;
-    uc_hook_add(uc, &hk5, UC_HOOK_CODE, (void*)mapEdgeClearHook, nullptr, SO_BASE + 0x19308, SO_BASE + 0x19308);
+    destinia::requireUnicorn(uc_hook_add(uc, &hk5, UC_HOOK_CODE, (void*)mapEdgeClearHook, nullptr, SO_BASE + 0x19308, SO_BASE + 0x19308), "uc_hook_add");
   }
+  // Save so e tocado depois que o Unicorn provou que consegue subir.
+  fs::create_directories(saveDir);
+  if(!saveLock.acquire(fs::path(saveDir)/".destinia.lock")) {
+    hostReport("[host] Nao foi possivel travar a pasta de save: outro jogo pode estar aberto ou falta acesso.\n"); return 1;
+  }
+  destinia::verifySaveMode(saveDir,preferences.gameMode);
+  hostReport("[host] Modo de jogo: %s\n",preferences.gameMode.c_str());
+  saveTransaction.configure(saveDir);
+  saveTransaction.recover();
+  const auto backup=destinia::backupSave(saveDir);
+  hostReport("[host] Backup: %s\n",backup.empty()?"nenhum progresso anterior para copiar":backup.string().c_str());
+
 
   for (const char* n : {"Java_game_destiniaeng_GameThread_initGame", "Java_game_destiniaeng_GameThread_jniRun", "Java_game_destiniaeng_GameThread_jniTouch"})
     if (!exportsMap.count(n)) { hostReport("Simbolo nao encontrado: %s\n", n); return 1; }
@@ -1369,7 +1378,7 @@ static int runHost(int argc, char** argv) {
   {std::vector<uint8_t> table;if(!readFile(assetsDir+"/item_en.gdt",table))throw std::runtime_error("Tabela de loot ausente");lootQol.install(uc,SO_BASE,exportsMap,SCREEN_W,SCREEN_H,soPath,table);lootQol.options=preferences.loot;autoPotionItemData=table;}
   try{bossMage.install(uc,SO_BASE,exportsMap,SCREEN_W,SCREEN_H,assetsDir,soPath,[]{return lootQol.autoTarget<0;});
     bossMage.menu.opener = [&]{ bossRushUI.openMenu(); };
-    bossRushUI.getGold = [&]() -> int { return int(callFn(exportsMap["getMyGold"], {})); };
+    bossRushUI.getGold = [&]() -> int { u32 gold=0; return callFn(exportsMap["getMyGold"], {}, &gold) ? int(gold) : 0; };
     bossRushUI.setGold = [&](int g) { callFn(exportsMap["setMyGold"], {uint32_t(g)}); };
     bossRushUI.teleport = [&](int a, int m, int e) { callFn(exportsMap["Map_loadData"], {uint32_t(a), uint32_t(m), uint32_t(e)}); };
     bossRushUI.calcHeroStat = [&]() -> bool { return callFn(exportsMap["GameUI_calcHeroStat"], {}); };
@@ -2021,12 +2030,12 @@ int main(int argc,char** argv) {
     try { if(!fs::is_regular_file(argv[2])) throw std::runtime_error("Arquivo de preferencias nao encontrado."); destinia::Preferences::load(argv[2],"host_zoom"); printf("Preferencias validas.\n"); return 0; }
     catch(const std::exception& e) { fprintf(stderr,"%s\n",e.what()); return 1; }
   }
+  bool failed=false;
   try { result=runHost(argc,argv); }
-  catch(const std::exception& error) { hostReport("[host] ERRO: %s\n",error.what()); }
+  catch(const std::exception& error) { failed=true; hostReport("[host] ERRO: %s\n",error.what()); }
   for(auto& file:files) if(saveTransaction.close(file.second)!=0) { hostReport("[host] ERRO ao fechar arquivo pendente\n"); result=1; }
   files.clear(); filePaths.clear();
-  difficultyFlush();
-  codexFlush();
+  if(!failed){ difficultyFlush(); codexFlush(); }
   saveLock.release();
   if(uc) uc_close(uc);
   destinia::sessionLog.write("FIM DA SESSAO codigo="+std::to_string(result),true);
