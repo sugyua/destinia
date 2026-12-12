@@ -24,4 +24,4 @@ class OriginalPanelBindings(unittest.TestCase):
     build=subprocess.run(['g++','-std=c++17','-O0',str(ROOT/'tests'/str(fixture+'.cpp')),'-o',str(exe),'-lz'],capture_output=True,text=True)
     self.assertEqual(build.returncode,0,build.stderr)
     result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=20)
-    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    self.assertEqual(result.returncode,0,fixture+': '+result.stdout+result.stderr)

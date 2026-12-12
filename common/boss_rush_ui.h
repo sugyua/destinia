@@ -179,7 +179,9 @@ public:
         }
       } else if (currentTab == 3) {
         // Tab 3: Santuario
-        if (selectedIndex == 0) {
+        if ((selectedIndex == 0 || selectedIndex == 1) && !calcHeroStat) {
+          statusMessage = "RESET INDISPONIVEL";
+        } else if (selectedIndex == 0) {
           // Reset Atributos (5000 G)
           auto res = resetHeroStats(gameBase, getGold, setGold, calcHeroStat, rd16, wr16, 5000);
           statusMessage = res.message;
@@ -271,6 +273,7 @@ public:
     const int px = (width - pw) / 2, py = (height - ph) / 2;
 
     // Fundo semitransparente escuro com moldura dourada
+    if (!paintOriginalPanel(pixels, width, height, px, py, pw, ph))
     for (int y = py; y < py + ph; ++y) {
       for (int x = px; x < px + pw; ++x) {
         const size_t at = (size_t(y) * width + x) * 2;
@@ -303,7 +306,7 @@ public:
       int tabY=py+(t<3?20:36);
       bool selTab = (t == currentTab);
       uint16_t tabCol = selTab ? 0x07e0 : 0x8c51;
-      if (selTab) {
+      if (!paintOriginalPanel(pixels, width, height, tx, tabY, tabW - 2, 14) && selTab) {
         for (int y = tabY; y < tabY + 14; ++y) {
           for (int x = tx; x < tx + tabW - 2; ++x) {
             size_t at = (size_t(y) * width + x) * 2;

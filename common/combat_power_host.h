@@ -28,7 +28,7 @@ static destinia::CombatPreview fcCompareEquipment(u32 candidate,bool menuBackup=
   else if(!identified)result.reason="IDENTIFIQUE";
   else if(((header>>8)&7)>4)result.reason="NAO VERIFICADO";
   if(!result.reason.empty()){restore();return result;}
-  wr32(game+0x4584+4*(type<3?0:type-2),candidate);
+  wr32(game+0x4584+4*(type<4?0:type-3),candidate);
   if(!callFn(exportsMap.at("GameUI_calcHeroStat"),{}))throw std::runtime_error("FC: simulacao nativa falhou");result.after=stats();result.projected=destinia::combatPower(result.after);result.valid=true;restore();return result;
  }catch(...){restore();throw;}
 }

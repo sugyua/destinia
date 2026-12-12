@@ -81,6 +81,7 @@
     "common/titles.h",
     "common/ui_renderer.h",
     "common/ui_transform.h",
+    "common/unicorn_check.h",
     "common/user_settings.h",
     "common/version_stamp.h",
     "common/virtual_controls.h",

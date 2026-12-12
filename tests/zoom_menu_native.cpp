@@ -6,13 +6,14 @@ static int frames = 0, sent = 0;
 static bool sawMenu = false, sawOverlay = false, sawNotice = false, sawHeld = false, sawRelease = false, sawGuide = false, sawOptions = false;
 static int checkedCopy(SDL_Renderer* r, SDL_Texture* t, const SDL_Rect* src, const SDL_Rect* dst) {
   ++frames;
-  if (src && src->x == 200 && src->y == 120 && src->w == 400 && src->h == 240) sawMenu = true;
-  if (sawMenu && sent == 4 && menuState() == 1 && src && src->x == 0 && src->y == 0 && src->w == 800 && src->h == 480) sawOverlay = true;
-  if (sawMenu && sent == 7 && menuState() == 1 && src && src->x == 0 && src->y == 0 && src->w == 800 && src->h == 480) sawNotice = true;
-  if (sawMenu && sent == 8 && frames >= 280 && src && src->x == 200 && src->w == 400) sawHeld = true;
-  if (sawMenu && sent == 9 && src && src->x == 200 && src->w == 400) sawRelease = true;
-  if (sawMenu && sent == 10 && menuState() == 1 && src && src->x == 0 && src->y == 0 && src->w == 800 && src->h == 480) sawGuide = true;
-  if (sawMenu && sent >= 13 && menuState() == 4 && src && src->x == 0 && src->y == 0 && src->w == 800 && src->h == 480) sawOptions = true;
+  const bool full = !src && dst && dst->x == 0 && dst->y == 0 && dst->w == 800 && dst->h == 480;
+  if (full && menuState() == 1) sawMenu = true;
+  if (sawMenu && sent == 4 && menuState() == 1 && full) sawOverlay = true;
+  if (sawMenu && sent == 7 && menuState() == 1 && full) sawNotice = true;
+  if (sawMenu && sent == 8 && frames >= 280 && full) sawHeld = true;
+  if (sawMenu && sent == 9 && full) sawRelease = true;
+  if (sawMenu && sent == 10 && menuState() == 1 && full) sawGuide = true;
+  if (sawMenu && sent >= 13 && menuState() == 5 && full) sawOptions = true;
   return SDL_RenderCopy(r,t,src,dst);
 }
 static int controlledEvent(SDL_Event* e) {
