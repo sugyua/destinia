@@ -1,7 +1,7 @@
-name: Destinia iOS Build 47 experimental
+name: Destinia iOS Build 48 (fila de reenvio da telemetria)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio]
     paths:
       - 'ios/TCIProbe/**'
       - '.github/workflows/ios-b45-candidate.yml'
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: destinia-b47-candidate
+  group: destinia-b48-candidate
   cancel-in-progress: true
 
 jobs:
@@ -231,6 +231,8 @@ jobs:
           /tmp/destinia-combat-u3-test ios/TCIProbe/test_vectors_u3.txt
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_crashlog_test.cpp ios/TCIProbe/DestiniaCrashLog.cpp -o /tmp/destinia-crashlog-test
           /tmp/destinia-crashlog-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_telemetry_queue_test.cpp -o /tmp/destinia-telemetry-queue-test
+          /tmp/destinia-telemetry-queue-test
   build-ipa:
     needs: validate
     runs-on: macos-15
@@ -527,6 +529,7 @@ jobs:
             -framework Foundation \
             -framework CoreGraphics \
             -framework GameController \
+            -framework Network \
             -lm -lpthread \
             -o "$APP/TCIProbe"
 
@@ -546,9 +549,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.47</string>
+            <string>0.5.7.48</string>
             <key>CFBundleVersion</key>
-            <string>47</string>
+            <string>48</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
@@ -608,7 +611,7 @@ jobs:
       - name: Upload TCIProbe IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Destinia-iOS-B47-experimental
+          name: Destinia-iOS-B48
           path: /tmp/TCIProbe-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
