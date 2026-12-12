@@ -94,6 +94,11 @@
     NSUInteger _generation;
     NSUInteger _consecutiveFailures;
     NSUInteger _discardedCount;
+    // Build 49: lote adaptativo. Comeca em kBatchSize; recusa do servidor
+    // (erro_interno) divide o lote ate 1 para isolar relatorio
+    // problematico; sucesso faz crescer de volta.
+    NSUInteger _batchLimit;
+    NSUInteger _singleRefusalStreak;
     NSDate *_nextRetryAt;
     BOOL _retryScheduled;
     nw_path_monitor_t _pathMonitor;
@@ -141,6 +146,7 @@
         _token=[[NSUserDefaults standardUserDefaults] stringForKey:@"destinia.telemetry.token"] ?: @"";
         _supportsExtendedDiagnostics=[[NSUserDefaults standardUserDefaults] boolForKey:@"destinia.telemetry.schema2"];
         _status=@"Envio ainda nao testado.";
+        _batchLimit=destinia_telemetry_queue::kBatchSize;
         _session=NSUUID.UUID.UUIDString;
         _cachedShortStatus=@"Nuvem: aguardando teste";
         dispatch_async(_queue,^{
@@ -221,6 +227,9 @@
 - (NSArray<NSDictionary *> *)eligibleEntries {
     NSMutableArray *eligible=[NSMutableArray array];
     for (NSDictionary *entry in _entries) {
+        // Quarentena: relatorio unico recusado varias vezes fica guardado
+        // em disco, fora do envio, para nao travar os demais.
+        if ([entry[@"quarantined"] boolValue]) continue;
         const char *kind=[entry[@"sample"][@"kind"] UTF8String];
         if (destinia_telemetry_queue::kindEligible(kind,_supportsExtendedDiagnostics)) {
             [eligible addObject:entry];
@@ -251,13 +260,45 @@
         [self maybeSend];
     });
 }
+// Formato legado enxuto para o servidor antigo (build 49): so os campos
+// que ele grava, so numeros finitos e booleanos. Campos novos
+// (sample_id, profiled_frames, severity...) so vao para servidor que ja
+// confirmou diagnostics_schema 2. O servidor antigo recusava o lote da
+// build 48 com erro_interno; o relatorio de teste passava porque ele
+// responde ok antes de gravar na planilha.
+- (NSDictionary *)wireSample:(NSDictionary *)sample {
+    if (_supportsExtendedDiagnostics) return sample;
+    static NSSet *legacyKeys=nil;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        legacyKeys=[NSSet setWithArray:@[@"kind",@"frame",@"fps",@"ui_fps",
+            @"identical_frames",@"arm_avg_ms",@"arm_peak_ms",@"prep_ms",
+            @"frame_avg_ms",@"frame_peak_ms",@"timer_late_peak_ms",
+            @"guest_delay_ms",@"slow_total",@"thermal",@"ram_mib",
+            @"ui_drops",@"ui_delay_ms",@"profiled",@"active_ms",@"phase",
+            @"uptime_s",@"low_power"]];
+    });
+    NSMutableDictionary *wire=[NSMutableDictionary dictionary];
+    for (NSString *key in sample) {
+        if (![legacyKeys containsObject:key]) continue;
+        id value=sample[key];
+        if ([value isKindOfClass:NSString.class]) {
+            wire[key]=value;
+        } else if ([value isKindOfClass:NSNumber.class] &&
+                   isfinite([value doubleValue])) {
+            wire[key]=value;
+        }
+    }
+    if (!wire[@"kind"]) wire[@"kind"]=@"sample";
+    return wire;
+}
 - (void)send {
     if (_inFlight || !_endpoint.length || !_token.length) return;
     NSURL *url=[NSURL URLWithString:_endpoint];
     if (![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"script.google.com"] || ![url.path hasSuffix:@"/exec"]) return;
     NSArray *eligible=[self eligibleEntries];
     if (!eligible.count) return;
-    NSUInteger take=MIN(eligible.count,(NSUInteger)destinia_telemetry_queue::kBatchSize);
+    NSUInteger take=MIN(eligible.count,_batchLimit);
     NSArray *batchEntries=[eligible subarrayWithRange:NSMakeRange(0,take)];
     // Id do lote estavel: gravado nas entradas na primeira tentativa e
     // reusado ate o servidor confirmar. Se a resposta se perder depois de
@@ -276,7 +317,7 @@
         [self persistQueue];
     }
     NSMutableArray *samples=[NSMutableArray arrayWithCapacity:take];
-    for (NSDictionary *entry in batchEntries) [samples addObject:entry[@"sample"]];
+    for (NSDictionary *entry in batchEntries) [samples addObject:[self wireSample:entry[@"sample"]]];
     NSString *session=batchEntries.firstObject[@"session"] ?: _session;
     NSDictionary *payload=@{@"token":_token,@"version":DestiniaTelemetryVersion(),@"build":@(DestiniaBuildNumber()),@"session":session,@"batch":batchId,@"samples":samples};
     NSData *body=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
@@ -301,6 +342,8 @@
                 for (NSDictionary *entry in sentEntries) [self->_entries removeObject:entry];
                 [self persistQueue];
                 self->_consecutiveFailures=0;
+                self->_singleRefusalStreak=0;
+                self->_batchLimit=destinia_telemetry_queue::batchLimitAfterSuccess(self->_batchLimit);
                 self->_nextRetryAt=nil;
                 if ([parsed[@"diagnostics_schema"] isEqual:@2] && !self->_supportsExtendedDiagnostics) {
                     self->_supportsExtendedDiagnostics=YES;
@@ -311,6 +354,45 @@
                 // Ainda tem pendencia (inclusive o que falhou antes):
                 // continua mandando ate esvaziar a fila.
                 [self send];
+            } else if (!error && code==200 && [parsed isKindOfClass:NSDictionary.class] &&
+                       parsed[@"error"] && ![parsed[@"error"] isEqual:@"ocupado"]) {
+                // Servidor recusou o lote (ex.: erro_interno). Em vez de
+                // repetir o mesmo lote para sempre, divide o lote ate
+                // isolar o relatorio problematico; os bons saem nos lotes
+                // menores. Relatorio unico recusado vai para quarentena
+                // (guardado, nao apagado) ate o limite da sequencia; alem
+                // disso o problema e do servidor e volta a espera normal.
+                NSString *detail=[NSString stringWithFormat:@"servidor recusou (%@)",parsed[@"error"]];
+                if (sentEntries.count>1) {
+                    self->_batchLimit=destinia_telemetry_queue::batchLimitAfterServerRefusal(self->_batchLimit);
+                    self->_status=[NSString stringWithFormat:@"Falha de envio (%@). %lu relatorio(s) guardado(s); nova tentativa automatica em 5 s com lote menor (%lu) ou quando a conexao voltar.",detail,(unsigned long)self->_entries.count,(unsigned long)self->_batchLimit];
+                    self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:5];
+                    [self refreshShortStatus];
+                    [self scheduleRetryAfter:5];
+                } else {
+                    ++self->_singleRefusalStreak;
+                    if (destinia_telemetry_queue::shouldQuarantine(sentEntries.count,self->_singleRefusalStreak)) {
+                        NSDictionary *bad=sentEntries.firstObject;
+                        NSUInteger index=[self->_entries indexOfObject:bad];
+                        if (index!=NSNotFound) {
+                            NSMutableDictionary *marked=[bad mutableCopy];
+                            marked[@"quarantined"]=@YES;
+                            [self->_entries replaceObjectAtIndex:index withObject:marked];
+                            [self persistQueue];
+                        }
+                        self->_status=[NSString stringWithFormat:@"Falha de envio (%@). 1 relatorio isolado em quarentena; seguindo com os demais. %lu relatorio(s) guardado(s).",detail,(unsigned long)self->_entries.count];
+                        self->_nextRetryAt=nil;
+                        [self refreshShortStatus];
+                        [self send];
+                    } else {
+                        ++self->_consecutiveFailures;
+                        double wait=destinia_telemetry_queue::backoffSeconds(self->_consecutiveFailures);
+                        self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:wait];
+                        self->_status=[NSString stringWithFormat:@"Falha de envio (%@). %lu relatorio(s) guardado(s); nova tentativa automatica em %.0f s ou quando a conexao voltar.",detail,(unsigned long)self->_entries.count,wait];
+                        [self refreshShortStatus];
+                        [self scheduleRetryAfter:wait];
+                    }
+                }
             } else {
                 ++self->_consecutiveFailures;
                 double wait=destinia_telemetry_queue::backoffSeconds(self->_consecutiveFailures);
@@ -358,8 +440,13 @@
 - (NSString *)detailedStatus {
     __block NSString *result = nil;
     dispatch_sync(_queue, ^{
-        result=[NSString stringWithFormat:@"%@\nAguardando envio: %lu%@",
+        NSUInteger quarantined=0;
+        for (NSDictionary *entry in self->_entries) if ([entry[@"quarantined"] boolValue]) ++quarantined;
+        result=[NSString stringWithFormat:@"%@\nAguardando envio: %lu%@%@",
             self->_status,(unsigned long)self->_entries.count,
+            quarantined>0
+                ? [NSString stringWithFormat:@" (%lu em quarentena, guardado(s) no aparelho)",(unsigned long)quarantined]
+                : @"",
             self->_discardedCount>0
                 ? [NSString stringWithFormat:@" (fila cheia: %lu mais antigo(s) descartado(s))",(unsigned long)self->_discardedCount]
                 : @""];
@@ -395,7 +482,8 @@
                     self->_supportsExtendedDiagnostics=[parsed[@"diagnostics_schema"] isEqual:@2];
                     [[NSUserDefaults standardUserDefaults] setBool:self->_supportsExtendedDiagnostics forKey:@"destinia.telemetry.schema2"];
                     self->_endpoint=e;self->_token=t;
-                    self->_consecutiveFailures=0;self->_nextRetryAt=nil;
+                    self->_consecutiveFailures=0;self->_singleRefusalStreak=0;
+                    self->_batchLimit=destinia_telemetry_queue::kBatchSize;self->_nextRetryAt=nil;
                     self->_status=@"Conexao confirmada; envio ativo.";
                     [self refreshShortStatus];
                     // Manda na hora tudo que estava guardado esperando.

@@ -99,3 +99,30 @@ de quadros lentos espera o servidor novo.
    "Nuvem: ativa" e a planilha recebe tudo, inclusive o período sem
    conexão.
 5. Fechar o jogo no meio de uma falha e reabrir: o pendente sai sozinho.
+
+## Build 49 — servidor antigo recusava o lote (erro_interno)
+
+Teste do Marcio em 2026-12-12 na build 48: a fila segurou 110+
+relatórios, o relatório de teste foi aceito, mas todo lote real voltava
+`erro_interno` e a fila nunca esvaziava. O teste passa porque o servidor
+antigo responde ok antes de gravar na planilha; o lote é o primeiro que
+grava. Nada das builds 45–48 chegou à planilha.
+
+Correção sem depender de implantar o servidor novo:
+
+- Formato legado enxuto enquanto o servidor não confirma
+  `diagnostics_schema: 2`: só os campos que o servidor antigo grava,
+  só números finitos e booleanos.
+- Lote menor (25 em vez de 120) e adaptativo: recusa do servidor divide
+  o lote até 1, isolando o relatório problemático; os bons saem nos
+  lotes menores. Sucesso faz o lote crescer de volta.
+- Relatório único recusado vai para quarentena: fica guardado em disco,
+  fora do envio, contado na tela — nunca apagado e nunca travando os
+  demais. Se muitos seguidos falham, para de quarentenar (problema do
+  servidor) e volta a espera crescente normal.
+- Continua valendo: só sai da fila o confirmado, reenvio quando a
+  conexão volta, tudo fora do caminho do quadro (16 FPS / 62,5 ms).
+
+Implantar o servidor novo (`ios/telemetry/Sheets.gs`) continua pendente
+para o relatório detalhado de quadros lentos chegar à aba
+"Quadros lentos"; amostras e travamentos chegam ao servidor antigo.

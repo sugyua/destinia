@@ -52,6 +52,24 @@ int main() {
     CHECK(q::kBatchSize < q::kMaxEntries);
     CHECK(q::kSendThreshold <= q::kBatchSize);
 
+    // Recusa do servidor divide o lote ate 1; sucesso faz crescer de volta.
+    CHECK(q::batchLimitAfterServerRefusal(25) == 12);
+    CHECK(q::batchLimitAfterServerRefusal(12) == 6);
+    CHECK(q::batchLimitAfterServerRefusal(2) == 1);
+    CHECK(q::batchLimitAfterServerRefusal(1) == 1);
+    CHECK(q::batchLimitAfterSuccess(1) == 2);
+    CHECK(q::batchLimitAfterSuccess(12) == 24);
+    CHECK(q::batchLimitAfterSuccess(24) == q::kBatchSize);
+    CHECK(q::batchLimitAfterSuccess(q::kBatchSize) == q::kBatchSize);
+
+    // Quarentena so para relatorio unico e so nas primeiras recusas
+    // seguidas; lote grande nunca quarentena, e falha em massa e do
+    // servidor (para de quarentenar).
+    CHECK(q::shouldQuarantine(1, 1));
+    CHECK(q::shouldQuarantine(1, q::kMaxQuarantineStreak));
+    CHECK(!q::shouldQuarantine(1, q::kMaxQuarantineStreak + 1));
+    CHECK(!q::shouldQuarantine(25, 1));
+
     if (failures == 0) std::printf("destinia_telemetry_queue_test: OK\n");
     return failures == 0 ? 0 : 1;
 }
