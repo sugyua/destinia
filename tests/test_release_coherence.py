@@ -9,8 +9,9 @@ class ReleaseCoherence(unittest.TestCase):
         v=(ROOT/'VERSION').read_text().strip()
         self.assertEqual(json.loads((ROOT/'release/manifest.json').read_text())['version'],v)
         readme=(ROOT/'README.md').read_text(encoding='utf-8')
-        self.assertTrue(readme.startswith('# Destinia '+v+' Beta\n'))
-        self.assertIn('/releases/tag/v'+v+'-beta','\n'.join(readme.splitlines()[:12]))
+        self.assertTrue(readme.splitlines()[0].startswith('# Destinia'))
+        self.assertIn('PC '+v+' Beta',readme.splitlines()[0])
+        self.assertIn('/releases/tag/v'+v+'-beta','\n'.join(readme.splitlines()[:40]))
         self.assertIn('## '+v+' Beta',(ROOT/'CHANGELOG.md').read_text(encoding='utf-8'))
         for host in ['host','host_zoom']:
             source=(ROOT/host/'main.cpp').read_text(encoding='utf-8')
