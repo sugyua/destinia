@@ -1,6 +1,24 @@
 @echo off
 setlocal DisableDelayedExpansion
-
+rem ===========================================================================
+rem  Abrir Destinia Zoom 800x480.bat
+rem  Abre o Destinia (host_zoom) em tela cheia com proporcao original; F11 alterna para janela.
+rem  Uso: Sem argumentos: abre o jogo. Requer Compilar Destinia.bat antes, se o executavel nao existir.
+rem  Ajuda: "Abrir Destinia Zoom 800x480.bat" /?  (tambem -h ou --help)
+rem  Codigos de saida: 0 = sucesso; 1 = pre-requisito ausente ou falha;
+rem  2 = opcao invalida (quando aplicavel); demais = codigo do programa chamado.
+rem ===========================================================================
+if "%~1"=="/?" goto ajuda
+if "%~1"=="-h" goto ajuda
+if "%~1"=="--help" goto ajuda
+goto inicio
+:ajuda
+echo Abrir Destinia Zoom 800x480.bat
+echo Abre o Destinia (host_zoom) em tela cheia com proporcao original; F11 alterna para janela.
+echo Uso: Sem argumentos: abre o jogo. Requer Compilar Destinia.bat antes, se o executavel nao existir.
+echo Codigos de saida: 0 sucesso; 1 pre-requisito ausente ou falha; 2 opcao invalida.
+exit /b 0
+:inicio
 set "ROOT=%~dp0"
 set "HOST_DIR=%ROOT%host_zoom"
 set "EXE=%HOST_DIR%\build\destinia_host.exe"

@@ -1,5 +1,24 @@
 @echo off
 setlocal DisableDelayedExpansion
+rem ===========================================================================
+rem  Compilar Destinia.bat
+rem  Compila os hosts do Destinia via MSYS2 UCRT64.
+rem  Uso: Sem argumentos ou 'ambos': compila host e host_zoom. 'host' ou 'host_zoom': compila so aquele host.
+rem  Ajuda: "Compilar Destinia.bat" /?  (tambem -h ou --help)
+rem  Codigos de saida: 0 = sucesso; 1 = pre-requisito ausente ou falha;
+rem  2 = opcao invalida (quando aplicavel); demais = codigo do programa chamado.
+rem ===========================================================================
+if "%~1"=="/?" goto ajuda
+if "%~1"=="-h" goto ajuda
+if "%~1"=="--help" goto ajuda
+goto inicio
+:ajuda
+echo Compilar Destinia.bat
+echo Compila os hosts do Destinia via MSYS2 UCRT64.
+echo Uso: Sem argumentos ou 'ambos': compila host e host_zoom. 'host' ou 'host_zoom': compila so aquele host.
+echo Codigos de saida: 0 sucesso; 1 pre-requisito ausente ou falha; 2 opcao invalida.
+exit /b 0
+:inicio
 set "ROOT=%~dp0"
 set "MSYS2_ROOT=%DESTINIA_MSYS2_ROOT%"
 if not defined MSYS2_ROOT set "MSYS2_ROOT=C:\msys64"
