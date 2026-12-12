@@ -20,9 +20,7 @@
 
 > **Atenção (fontes do branch `main`):** correções posteriores ao pacote 0.17.4-beta estão em revisão e ainda não fazem parte do download publicado. A tag `v0.17.4-beta.1` não contém arquivos de instalação.
 
-[Instalação e dependências](INSTALL.md) · [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases) · [Teste web privado](https://destinia-web-experimental.leafyheron257.chatgpt.site).
-
-**Web 0.13:** arena e refino publicados no site privado; F12, Ctrl+F3 e lote sao exclusivos dos hosts PC.
+[Instalação e dependências](INSTALL.md) · [Releases e histórico de mudanças](https://github.com/sugyua/destinia/releases).
 
 ## Novidade 0.17.4 Beta — Sincronização com releases 0.17.x
 
@@ -223,7 +221,7 @@
 
 ## Novidades da Versão 0.10.0 / 0.10.1 — Nível 999, Sets 2–6 Peças, Códex Completo e Fix Web HTTP/Wi-Fi
 
-- **Progressão NV 999 e 14 Patentes**: Núcleo canônico em [`common/progression.h`](common/progression.h) e [`web/dist/progression.mjs`](web/dist/progression.mjs) com aritmética segura em 64 bits (`uint64_t`/`BigInt`), sem overflow ARM. Curva original estendida até o cap de 2.035.180.079.455 XP.
+- **Progressão NV 999 e 14 Patentes**: Núcleo canônico em [`common/progression.h`](common/progression.h) com aritmética segura em 64 bits (`uint64_t`), sem overflow ARM. Curva original estendida até o cap de 2.035.180.079.455 XP.
 - **Sistema de Sets de Equipamento (2 a 6 Peças)**: Bônus progressivos cumulativos para conjuntos temáticos (2, 3, 4, 5 e 6 peças equipadas). Sets concentrados (100% das peças em 1 Boss) e distribuídos (peças divididas entre monstros elites e diferentes chefes).
 - **Economia de Cash por Missões Épicas**: Remoção integral de Cash offline passivo. Cash concedido exclusivamente como recompensa de missões de alto risco (marcos de abate de chefes e conjunto de 6 peças), calibrado com a loja original (10 a 25 Cash).
 - **Mago dos Bosses (Boss Rush)**: NPC teletransportador em Lagrant com paleta azul/branco/sombra (`mon_6_0`), tabela canônica de teleporte calibrada em ouro (500 a 50.000 de ouro) para os 10 chefes exclusivos (`species 100..109`).
@@ -277,7 +275,7 @@ Estado atual: correções 0.12.1 da [Issue #5](https://github.com/sugyua/destini
 
 ## META 0.10 — Frente 1 em preparação
 
-Núcleo canônico disponível em [`common/progression.h`](common/progression.h) e [`web/dist/progression.mjs`](web/dist/progression.mjs): curva de XP até NV999 em u64/BigInt, 14 patentes, status parametrizados, cinco dificuldades/NG+ configurável e matemática de bônus cumulativos de sets para 2–6 peças, com composição e verificações de overflow/conversões ARM. Persistência separada em `progression-v1.txt`, com validação, lock e compare-and-swap; **nenhum `save*.dat` é alterado pelo módulo**. [Contrato/API, limites e testes](docs/PROGRESSION_CORE.md).
+Núcleo canônico disponível em [`common/progression.h`](common/progression.h): curva de XP até NV999 em u64, 14 patentes, status parametrizados, cinco dificuldades/NG+ configurável e matemática de bônus cumulativos de sets para 2–6 peças, com composição e verificações de overflow/conversões ARM. Persistência separada em `progression-v1.txt`, com validação, lock e compare-and-swap; **nenhum `save*.dat` é alterado pelo módulo**. [Contrato/API, limites e testes](docs/PROGRESSION_CORE.md).
 
 **Barra e Mago Boss Rush:** dez ícones centralizados com hitboxes correspondentes em400×240/800×480; NPC sintético em Lagrant, arte original mon6_0 recolorida em memória e evento diferido para a UI do OpenCodes. [Contrato e testes](docs/BOSS_MAGE.md). Correspondência de Icarus e ligação do opener real da UI ficam explícitas nesse contrato; nenhum save/asset original foi modificado.
 
@@ -457,7 +455,6 @@ As dependências externas devem ser instaladas separadamente no PC do usuário. 
 | SDL2_mixer e suporte OGG/MP3 | Áudio, quando habilitado na compilação |
 | Compilador C++17, CMake ≥ 3.16, Ninja e pkg-config/pkgconf | Somente para quem compilar os fontes |
 | Python ≥ 3.10 | Somente para testar ou gerar pacotes |
-| Unicorn.js com a ponte revisada | Somente para executar/testar a Web a partir dos fontes: excluído do ZIP e export da tag 0.12.1. [Origem, patch e restauração](web/README.md#fontes-e-dependências) |
 | Windows PowerShell 5.1 | Inicializadores (validacao de VERSION), diagnóstico e configuradores; normalmente já acompanha o Windows |
 
 Instale o MSYS2 pela [página oficial](https://www.msys2.org/) e use o gerenciador de pacotes desse ambiente. Consulte [INSTALL.md](INSTALL.md) para verificar os pacotes e compilar. O pacote Windows exige também o SDL2_mixer, pois os EXEs são compilados com áudio. Instale seus pacotes e dependências transitivas pelo MSYS2; não copie DLLs avulsas.
