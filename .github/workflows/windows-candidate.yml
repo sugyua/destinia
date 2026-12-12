@@ -2,7 +2,14 @@ name: Compilar e testar candidata Windows
 on:
   workflow_dispatch:
   push:
-    branches: [release/v0.6-beta]
+    branches:
+      - main
+      - 'fix/**'
+      - 'feat/**'
+      - 'release/**'
+    paths: ['host/**', 'host_zoom/**', 'common/**', 'tests/**', 'scripts/**', 'VERSION', '.github/workflows/windows-candidate.yml']
+  pull_request:
+    branches: [main]
     paths: ['host/**', 'host_zoom/**', 'common/**', 'tests/**', 'scripts/**', 'VERSION', '.github/workflows/windows-candidate.yml']
 concurrency:
   group: windows-candidate-${{ github.ref }}
