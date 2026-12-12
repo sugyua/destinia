@@ -1,5 +1,6 @@
 #pragma once
 #include <unicorn/unicorn.h>
+#include "destinia_region_perf.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -61,6 +62,17 @@ public:
     }
     bool enableStallFunctionCheckpoints(const std::vector<uint32_t> &entries,
                                         std::string &error);
+    // Build 50: medicao por regiao do jogo. So hooks de ENTRADA nas
+    // funcoes-regiao (mesmo mecanismo dos checkpoints); nao altera
+    // gameplay, RNG nem ordem. entries = (endereco, indice da regiao).
+    bool enableRegionPerf(
+        const std::vector<std::pair<uint32_t, std::size_t>> &entries,
+        std::string &error);
+    void takeRegionPerfSnapshot(
+        std::array<uint64_t, destinia_region_perf::kRegionCount> &calls,
+        std::array<double, destinia_region_perf::kRegionCount> &ms) {
+        regionPerf_.takeSnapshot(calls, ms);
+    }
     bool selfTest(std::string &error);
     bool selfTestJniBufferReuse(std::string &error);
     bool runOriginalExport(uint32_t address, uint32_t &result,
@@ -93,6 +105,7 @@ private:
     static void onCode(uc_engine *, uint64_t, uint32_t, void *);
     static void onProfileBlock(uc_engine *, uint64_t, uint32_t, void *);
     static void onStallFunctionEntry(uc_engine *, uint64_t, uint32_t, void *);
+    static void onRegionEntry(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastFillRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
@@ -145,6 +158,9 @@ private:
     uc_hook jniHook_ = 0;
     uc_hook profileHook_ = 0;
     std::vector<uc_hook> stallEntryHooks_;
+    std::vector<uc_hook> regionEntryHooks_;
+    std::map<uint32_t, std::size_t> regionByPc_;
+    destinia_region_perf::RegionPerf regionPerf_;
     uc_hook fastFillHook_ = 0;
     uc_hook fastSpriteHook_ = 0;
     uc_hook fastDodgeHook_ = 0;

@@ -771,6 +771,36 @@ static int destinia_probe_impl(
                     entryAddresses,stallHookError))
                 throw std::runtime_error("Stall checkpoints: "+stallHookError);
 #endif
+            // Build 50: medicao por regiao do jogo (so entrada, sem
+            // mudar gameplay). Simbolos conferidos no ELF original:
+            // Monster_procNewAction 0x3f5d9, Monster_procSkill 0x3f105,
+            // moveMonster 0x14a91, procMonster 0x18581,
+            // GameCanvas_mapCheck 0x15009, GameCanvas_mPaint 0x1959d,
+            // Map_drawBuff 0x19309 (enderecos resolvidos pelo nome).
+            {
+                const std::map<std::string,std::size_t> regions={
+                    {"Monster_procNewAction",destinia_region_perf::kProcNewAction},
+                    {"Monster_procSkill",destinia_region_perf::kProcSkill},
+                    {"moveMonster",destinia_region_perf::kMoveMonster},
+                    {"procMonster",destinia_region_perf::kProcMonster},
+                    {"GameCanvas_mapCheck",destinia_region_perf::kMapCheck},
+                    {"GameCanvas_mPaint",destinia_region_perf::kMPaint},
+                    {"Map_drawBuff",destinia_region_perf::kDrawBuff},
+                };
+                std::vector<std::pair<uint32_t,std::size_t>> regionEntries;
+                for (const auto &symbol:game->exports) {
+                    const auto it=regions.find(symbol.second);
+                    if (it!=regions.end())
+                        regionEntries.emplace_back(symbol.first,it->second);
+                }
+                std::string regionHookError;
+                if (regionEntries.size()!=regions.size() ||
+                    !game->runtime->enableRegionPerf(regionEntries,regionHookError))
+                    throw std::runtime_error(
+                        "Region perf: "+regionHookError+" ("+
+                        std::to_string(regionEntries.size())+"/"+
+                        std::to_string(regions.size())+" simbolos)");
+            }
             activeGame=std::move(game);
         } else {
             runtime.reset();
@@ -949,6 +979,23 @@ extern "C" uint32_t destinia_game_single_mode_blocked(void) {
     return activeGame->runtime->takeSingleModeBlockedCount();
 }
 
+// Build 50: janela de medicao por regiao desde a ultima leitura (zera).
+// msOut/callsOut na ordem de destinia_region_perf::Region. Chamado na
+// fila do jogo, junto da amostra de telemetria (~2 s).
+extern "C" int destinia_game_region_perf_snapshot(
+    double *msOut, uint64_t *callsOut, int capacity) {
+    if (!activeGame || !activeGame->runtime || !msOut || !callsOut ||
+        capacity < static_cast<int>(destinia_region_perf::kRegionCount))
+        return 0;
+    std::array<uint64_t,destinia_region_perf::kRegionCount> calls{};
+    std::array<double,destinia_region_perf::kRegionCount> ms{};
+    activeGame->runtime->takeRegionPerfSnapshot(calls,ms);
+    for (std::size_t i=0;i<destinia_region_perf::kRegionCount;++i) {
+        msOut[i]=ms[i];
+        callsOut[i]=calls[i];
+    }
+    return static_cast<int>(destinia_region_perf::kRegionCount);
+}
 extern "C" int destinia_game_touch(
     uint32_t x, uint32_t y, uint32_t type,
     char *message, size_t capacity) {

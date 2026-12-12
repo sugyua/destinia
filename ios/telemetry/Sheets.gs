@@ -1,9 +1,14 @@
 // ============================================================================
 // Destinia Telemetria — servidor (Google Apps Script)
-// Versão 48 — fila de reenvio no jogo + deduplicação aqui: lote repetido
-// (mesmo batch) e amostra repetida (mesmo sample_id) não gravam de novo.
-// Para valer, o Marcio precisa colar este código no Apps Script e criar
-// uma implantação nova (ver docs/TELEMETRIA-FILA-REENVIO.md).
+// Versão 50 — corrige a gravação na planilha real (grade 1000x26, aba
+// Amostras com 631 linhas): a coluna sample_id (29) ficava fora da grade
+// e a leitura dela derrubava o lote inteiro com erro_interno; a grade de
+// linhas também não crescia. Agora a grade expande antes de ler/escrever
+// e a deduplicação é só por sample_id (nunca por lote: no dreno parcial
+// o cliente reusa o id do lote com menos amostras, e recusar por lote
+// perderia dados). Para valer, o Marcio cola este código no Apps Script
+// e edita a implantação EXISTENTE (a URL não muda; ver
+// docs/TELEMETRIA-FILA-REENVIO.md).
 // ----------------------------------------------------------------------------
 // O que este código faz: recebe os relatórios de desempenho do jogo Destinia
 // iOS (build 34) e grava as amostras numa Planilha Google, para o GPT ler.
@@ -59,7 +64,16 @@ var COLUNAS_AMOSTRAS = [
   'guest_delay_ms', 'slow_total', 'thermal', 'ram_mib',
   'ui_drops', 'ui_delay_ms', 'profiled', 'uptime_s', 'low_power',
   'profiled_frames', 'measured_frames', 'work_over_budget_frames', 'prep_peak_ms',
-  'sample_id'
+  'sample_id',
+  // Build 50: tempo atribuido por regiao do jogo (ms na janela da amostra)
+  // e chamadas. Ficam DEPOIS do sample_id para nao mover a coluna dele.
+  'ms_proc_new_action', 'calls_proc_new_action',
+  'ms_proc_skill', 'calls_proc_skill',
+  'ms_move_monster', 'calls_move_monster',
+  'ms_proc_monster', 'calls_proc_monster',
+  'ms_map_check', 'calls_map_check',
+  'ms_m_paint', 'calls_m_paint',
+  'ms_draw_buff', 'calls_draw_buff'
 ];
 
 // Colunas da aba "Travamentos" (amostras kind "stall").
@@ -173,14 +187,13 @@ function gravarAmostras(idPlanilha, dados) {
     {nome: ABA_QUADROS_LENTOS, colunas: COLUNAS_QUADROS_LENTOS, linhas: []}
   ];
 
-  // Reenvio sem duplicar: o jogo reusa o mesmo batch ate receber o ok.
-  // Se esse lote ja esta em alguma aba, a gravacao anterior deu certo e
-  // so a resposta se perdeu — confirma sem gravar de novo.
-  if (dados.batch && loteJaGravado(planilha, grupos, dados.batch)) {
-    return {gravadas: 0, duplicado: true};
-  }
-
-  var prefixo = [agora, dados.session || '', dados.batch || '', dados.version || '', dados.build || ''];
+  // Reenvio sem duplicar e SO por sample_id (build 50). Nada de recusar
+  // por lote: no dreno parcial o cliente reusa o id do lote com menos
+  // amostras (25 -> 12); se o servidor respondesse "duplicado" sem
+  // gravar, o cliente apagaria as restantes como confirmadas e os dados
+  // se perderiam. Amostra ja gravada e pulada uma a uma; as novas gravam.
+  var prefixo = [agora, dados.session || '', dados.batch || '',
+    dados.version ? String(dados.version) : '', dados.build || ''];
   var idsExistentes = {};
   grupos.forEach(function(grupo) {
     idsExistentes[grupo.nome] = sampleIdsExistentes(planilha, grupo);
@@ -190,6 +203,7 @@ function gravarAmostras(idPlanilha, dados) {
     var grupo = grupos[amostra.kind === 'stall' ? 1 : amostra.kind === 'slow_frame' ? 2 : 0];
     // Amostra repetida (reenvio parcial) tambem nao grava de novo.
     if (amostra.sample_id && idsExistentes[grupo.nome][amostra.sample_id]) return;
+    if (amostra.sample_id) idsExistentes[grupo.nome][amostra.sample_id] = true;
     grupo.linhas.push(prefixo.concat(grupo.colunas.slice(5).map(function(coluna) {
       return campo(amostra, coluna);
     })));
@@ -200,25 +214,17 @@ function gravarAmostras(idPlanilha, dados) {
   return {gravadas: gravadas, duplicado: false};
 }
 
-// O lote ja aparece na coluna batch (C) de alguma aba?
-function loteJaGravado(planilha, grupos, batch) {
-  for (var i = 0; i < grupos.length; i++) {
-    var aba = planilha.getSheetByName(grupos[i].nome);
-    if (!aba || aba.getLastRow() < 2) continue;
-    var valores = aba.getRange(2, 3, aba.getLastRow() - 1, 1).getValues();
-    for (var j = 0; j < valores.length; j++) {
-      if (String(valores[j][0]) === String(batch)) return true;
-    }
-  }
-  return false;
-}
-
-// Conjunto dos sample_id ja gravados numa aba (ultima coluna).
+// Conjunto dos sample_id ja gravados numa aba. A coluna e procurada pelo
+// nome (nao e necessariamente a ultima). Se a coluna ainda nao existe na
+// grade (planilha antiga com 26 colunas e sample_id na 29), nao ha nada
+// gravado nela: devolve vazio em vez de ler fora da grade e derrubar o
+// lote inteiro com erro_interno (era o defeito que travava a fila).
 function sampleIdsExistentes(planilha, grupo) {
   var ids = {};
   var aba = planilha.getSheetByName(grupo.nome);
   if (!aba || aba.getLastRow() < 2) return ids;
-  var coluna = grupo.colunas.length;
+  var coluna = grupo.colunas.indexOf('sample_id') + 1;
+  if (coluna < 1 || coluna > aba.getMaxColumns()) return ids;
   var valores = aba.getRange(2, coluna, aba.getLastRow() - 1, 1).getValues();
   valores.forEach(function(linha) {
     if (linha[0]) ids[String(linha[0])] = true;
@@ -241,6 +247,21 @@ function anexarLinhas(planilha, nomeAba, colunas, linhas) {
   });
   if (atual.some(function(valor, i) { return valor !== colunas[i]; })) cabecalho.setValues([colunas]);
   var primeiraLinha = aba.getLastRow() + 1;
+  // Expande a grade de linhas ANTES de escrever: sem isto, quando a aba
+  // enche (Amostras tinha 631 de 1000 linhas e a fila guardava ~240), o
+  // setValues fora da grade derruba o lote com erro_interno.
+  var ultimaNecessaria = primeiraLinha + linhas.length - 1;
+  var maxLinhas = aba.getMaxRows();
+  if (ultimaNecessaria > maxLinhas) {
+    aba.insertRowsAfter(maxLinhas, ultimaNecessaria - maxLinhas);
+  }
+  // Versao como texto: sem o formato '@', a planilha interpreta "0.5.7"
+  // como numero/data e grava outra coisa (ex.: 2000.5.7).
+  var colunaVersao = colunas.indexOf('version') + 1;
+  if (colunaVersao > 0) {
+    aba.getRange(primeiraLinha, colunaVersao, linhas.length, 1)
+      .setNumberFormat('@');
+  }
   aba.getRange(primeiraLinha, 1, linhas.length, colunas.length).setValues(linhas);
   return linhas.length;
 }

@@ -83,6 +83,7 @@ ArmImportRuntime::~ArmImportRuntime() {
     if (jniHook_) uc_hook_del(uc_, jniHook_);
     if (profileHook_) uc_hook_del(uc_, profileHook_);
     for (uc_hook hook:stallEntryHooks_) uc_hook_del(uc_,hook);
+    for (uc_hook hook:regionEntryHooks_) uc_hook_del(uc_,hook);
     if (fastFillHook_) uc_hook_del(uc_, fastFillHook_);
     if (fastSpriteHook_) uc_hook_del(uc_, fastSpriteHook_);
     if (fastDodgeHook_) uc_hook_del(uc_, fastDodgeHook_);
@@ -141,6 +142,47 @@ bool ArmImportRuntime::enableStallFunctionCheckpoints(
             return false;
         }
         stallEntryHooks_.push_back(hook);
+    }
+    return true;
+}
+
+// Build 50: medicao por regiao. Hook de entrada igual ao dos checkpoints
+// de travamento; o relogio so e lido quando a regiao MUDA (rajada da
+// mesma funcao, ex. mapCheck, so incrementa o contador).
+void ArmImportRuntime::onRegionEntry(
+    uc_engine *,uint64_t address,uint32_t,void *user) {
+    auto *runtime=static_cast<ArmImportRuntime *>(user);
+    const uint32_t pc=static_cast<uint32_t>(address)&~1u;
+    const auto it=runtime->regionByPc_.find(pc);
+    if (it==runtime->regionByPc_.end()) return;
+    g_lastGuestFunctionEntryPc.store(pc,std::memory_order_relaxed);
+    if (!runtime->regionPerf_.wantsClock(it->second)) {
+        runtime->regionPerf_.onEntryNoClock(it->second);
+        return;
+    }
+    const uint64_t nowNs=static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    runtime->regionPerf_.onEntry(it->second,nowNs);
+}
+bool ArmImportRuntime::enableRegionPerf(
+    const std::vector<std::pair<uint32_t,std::size_t>> &entries,
+    std::string &error) {
+    for (const auto &entry:entries) {
+        const uint32_t pc=entry.first&~1u;
+        if (!regionByPc_.emplace(pc,entry.second).second) continue;
+        uc_hook hook=0;
+        const uc_err e=uc_hook_add(
+            uc_,&hook,UC_HOOK_CODE,
+            reinterpret_cast<void *>(onRegionEntry),this,pc,pc);
+        if (e!=UC_ERR_OK) {
+            error=std::string("Region perf hook: ")+uc_strerror(e);
+            for (uc_hook old:regionEntryHooks_) uc_hook_del(uc_,old);
+            regionEntryHooks_.clear();
+            regionByPc_.clear();
+            return false;
+        }
+        regionEntryHooks_.push_back(hook);
     }
     return true;
 }
@@ -1855,6 +1897,10 @@ bool ArmImportRuntime::runGameFrame(
     }
     const uc_err e=uc_emu_start(
         uc_,address,kReturn,60000000,2000000000);
+    // Build 50: fecha a janela de atribuicao por regiao do quadro.
+    regionPerf_.onFrameEnd(static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()));
     if (profileHook_) {
         uc_hook_del(uc_,profileHook_);
         profileHook_=0;

@@ -4,6 +4,24 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 50 (0.5.7.50) — 12/12/2026
+
+- Servidor de telemetria (`ios/telemetry/Sheets.gs`) corrigido para a
+  planilha real (grade 1000x26): leitura de `sample_id` fora da grade,
+  expansão de linhas/colunas, deduplicação só por `sample_id` (dreno
+  parcial sem perda), `version` como texto. Teste com mock fiel no CI
+  (`ios/telemetry/sheets_test.js`). Implantação pelo Marcio editando a
+  implantação existente (URL não muda).
+- Cliente anti-acúmulo: estado "servidor recusando" (3 recusas distintas
+  em lote de 1), sondas espaçadas 1/5/15/30 min persistidas, geração
+  reduzida (amostra 1/30 s, quadro lento 1/10 s, travamento com teto
+  100), quarentena que volta a ser elegível, tela clara.
+- Medição de FPS por região do jogo (chamadas + tempo atribuído:
+  procNewAction, procSkill, moveMonster, procMonster, mapCheck,
+  mPaint, Map_drawBuff) na telemetria, no log e no resumo. Sem ligar
+  update 4/5, sem mudar gameplay; meta continua 16 FPS / 62,5 ms.
+- Detalhes em `docs/TELEMETRIA-FILA-REENVIO.md` (seção Build 50).
+
 ## Auditoria de paridade — 05/11/2026 (branch ios/unicorn-poc)
 
 - Identificada a origem do APK: `game.destiniaeng`, Android 1.0.6,

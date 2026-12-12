@@ -126,3 +126,85 @@ Correção sem depender de implantar o servidor novo:
 Implantar o servidor novo (`ios/telemetry/Sheets.gs`) continua pendente
 para o relatório detalhado de quadros lentos chegar à aba
 "Quadros lentos"; amostras e travamentos chegam ao servidor antigo.
+
+## Build 50 — causa raiz no servidor + anti-acúmulo + regiões de FPS
+
+Teste da 49 em vídeo (2026-12-12): a fila cresceu de 166 para 240 sem
+esvaziar. Investigação provou que o payload da 49 é inocente (formato
+mínimo igual ao da 44, que gravava): o teste passa porque responde ok
+antes de gravar; o lote real cai em `erro_interno` na gravação, fora do
+payload. A planilha está com grade 1000x26 (Amostras 631 linhas,
+Travamentos 128, sem aba "Quadros lentos") e nada das builds 45–49.
+Não há correção só de cliente que esvazie sem perder dados.
+
+### Servidor (`ios/telemetry/Sheets.gs`) — pronto para colar
+
+Três defeitos do Sheets.gs anterior repetiriam o erro; corrigidos:
+
+1. `sampleIdsExistentes` lia a coluna 29 (`sample_id`) fora da grade de
+   26 e derrubava o lote. Agora, coluna fora da grade = nenhum id
+   gravado; a coluna é procurada pelo nome.
+2. `anexarLinhas` não expandia linhas (631/1000 + fila de ~240 estoura
+   logo). Agora expande linhas e colunas antes de ler/escrever.
+3. Deduplicação por lote perdia dados no dreno parcial (cliente reusa o
+   id do lote quando ele encolhe; servidor respondia "duplicado" sem
+   gravar e o cliente apagava como confirmado). Agora deduplica **só**
+   por `sample_id`, um a um.
+4. Bônus: `version` gravada como texto (não vira 2000.5.7) e colunas
+   novas de região (`ms_*`/`calls_*`) depois do `sample_id`.
+
+Teste local com mock fiel da planilha real
+(`node ios/telemetry/sheets_test.js`, roda no CI): lote real grava,
+dreno parcial 25→12 sem perda, reenvio sem duplicar, estouro de linhas
+expandindo a grade, versão como texto.
+
+**Para implantar (Marcio):** colar o `Sheets.gs` novo no Apps Script e
+editar a implantação **existente** (Implantar → Gerenciar implantações →
+editar → Nova versão). A URL não muda e nada precisa ser reconfigurado
+no iPhone. Conferir as propriedades `TELEMETRY_TOKEN`/`SHEET_ID` sem
+trocar o token; "Executar como: Eu", acesso "Qualquer pessoa". Depois,
+no jogo: NUVEM → Testar e ativar; a fila guardada drena sozinha. Se o
+`erro_interno` persistir, foto da tela Execuções do Apps Script.
+
+### Cliente anti-acúmulo
+
+- Estado "servidor recusando": 3 recusas `erro_interno` em lote de 1 com
+  entradas distintas provam que é o servidor. Para de quarentenar,
+  solta as quarentenas (eram inocentes), sonda com 1 relatório por
+  tentativa com espaçamento de 1, 5, 15, 30, 30 min (jitter ±20%),
+  persistido em disco. Mudança de rede só antecipa se a última falha
+  foi de rede; "Testar e ativar" tenta na hora.
+- Geração reduzida nesse estado: amostra comum 1/30 s, quadro lento
+  1/10 s, travamento sempre com teto de 100 na fila. Fora do estado,
+  ritmo normal.
+- Tela: "Nuvem: servidor recusando — falta atualizar o servidor
+  (N guardados, nada perdido)" + detalhe com a próxima tentativa.
+- Saída: ok de lote real ou `diagnostics_schema: 2` limpa o estado,
+  restaura o lote de 25, solta quarentenas e o ritmo normal. Teste com
+  sucesso também solta quarentenas (mas não sai do estado sem schema 2,
+  porque o servidor antigo passa no teste e recusa o lote real).
+
+### FPS: medição por região (sem mudar gameplay)
+
+Base da 49 na mesma cena: 10,4 FPS, ARM médio 94,9 ms (orçamento
+62,5 ms para 16 FPS), preparo 0,06 ms, 58/158 quadros lentos. Update 4
+composto e update 5 **não** entraram (bloqueados/sem ganho provado).
+
+A build 50 mede chamadas e tempo atribuído por região do jogo —
+`proc_new_action`, `proc_skill`, `move_monster`, `proc_monster`,
+`map_check`, `m_paint`, `draw_buff` — só com hooks de entrada (mesmo
+mecanismo dos checkpoints), sem mudar RNG/ordem/gameplay. Vai na
+amostra de telemetria (servidor novo grava; o antigo nem recebe os
+campos), no log de diagnóstico (`REGIONS ...`) e no resumo de
+desempenho. Limite: tempo é atribuição entre entradas (inclui o que a
+região chama por dentro); chamadas são exatas.
+
+### Roteiro de teste no iPhone (build 50)
+
+1. Cópia do save antes. Instalar a 50 por cima, sem apagar.
+2. Implantar o `Sheets.gs` novo editando a implantação existente
+   (passos acima). No jogo: NUVEM → Testar e ativar.
+3. Ver a fila guardada (~240) cair até zero sozinha.
+4. Jogar 10 min na mesma cena da 49 e comparar: FPS, `arm_avg` e
+   quadros lentos contra a base (10,4 FPS, 94,9 ms, 58/158 lentos), e
+   as regiões `REGIONS` no relatório.

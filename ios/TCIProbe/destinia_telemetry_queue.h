@@ -50,6 +50,54 @@ inline bool shouldQuarantine(std::size_t sentCount, std::size_t singleRefusalStr
     return sentCount == 1 && singleRefusalStreak <= kMaxQuarantineStreak;
 }
 
+// Build 50 — estado "servidor recusando": 3 recusas erro_interno em lote
+// de 1, com entradas DISTINTAS, provam que o problema e o servidor (a
+// gravacao la), nao um relatorio envenenado. Nesse estado o cliente para
+// de quarentenar, nao divide o lote de novo (a divisao acontece uma vez
+// por episodio, ate chegar no lote de 1 que prova o estado) e sonda com
+// 1 relatorio por tentativa, com espacamento longo. Sai do estado com ok
+// de lote real ou diagnostics_schema 2 (servidor atualizado).
+inline constexpr std::size_t kServerRefusingDistinctThreshold = 3;
+inline bool serverRefusingProven(std::size_t distinctSingleRefusals) {
+    return distinctSingleRefusals >= kServerRefusingDistinctThreshold;
+}
+
+// Espacamento das sondas no estado "servidor recusando": 1, 5, 15, 30 e
+// depois 30 min. Bem mais longo que o backoff comum: martelar um
+// servidor quebrado nao esvazia a fila, so gasta bateria e rede.
+inline double serverRefusingBackoffSeconds(std::size_t episodeFailures) {
+    if (episodeFailures == 0) return 0.0;
+    if (episodeFailures == 1) return 60.0;
+    if (episodeFailures == 2) return 300.0;
+    if (episodeFailures == 3) return 900.0;
+    return 1800.0;
+}
+
+// Jitter de +-20% para as tentativas nao cairem sempre no mesmo instante.
+// unitRandom vem de fora (0..1) para a regra continuar pura e testavel.
+inline double applyJitter(double seconds, double unitRandom) {
+    if (unitRandom < 0.0) unitRandom = 0.0;
+    if (unitRandom > 1.0) unitRandom = 1.0;
+    return seconds * (0.8 + 0.4 * unitRandom);
+}
+
+// Geracao reduzida enquanto o servidor recusa: a fila nao pode encher ate
+// o teto de 1.500 so esperando o servidor voltar. Amostra comum no maximo
+// 1 a cada 30 s (fora do estado e 1 a cada ~2 s), quadro lento 1 a cada
+// 10 s, travamento sempre entra mas com teto proprio na fila.
+inline constexpr double kRefusingSampleIntervalSeconds = 30.0;
+inline constexpr double kRefusingSlowFrameIntervalSeconds = 10.0;
+inline constexpr std::size_t kMaxStallEntries = 100;
+inline bool generationAllowed(const char *kind, bool serverRefusing,
+                              double secondsSinceLastOfKind) {
+    if (!serverRefusing || kind == nullptr) return true;
+    if (std::strcmp(kind, "sample") == 0)
+        return secondsSinceLastOfKind >= kRefusingSampleIntervalSeconds;
+    if (std::strcmp(kind, "slow_frame") == 0)
+        return secondsSinceLastOfKind >= kRefusingSlowFrameIntervalSeconds;
+    return true;  // stall e desconhecidos: sempre (teto proprio do stall)
+}
+
 // Envia sozinho quando juntar isto de entradas elegiveis...
 inline constexpr std::size_t kSendThreshold = 10;
 // ...ou quando a entrada elegivel mais antiga passar desta idade (segundos),
