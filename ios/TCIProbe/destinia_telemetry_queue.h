@@ -20,8 +20,35 @@ namespace destinia_telemetry_queue {
 // descarta a entrada mais antiga (nunca a mais nova).
 inline constexpr std::size_t kMaxEntries = 1500;
 
-// Quantas entradas vao num POST. Mantem o corpo pequeno para o Apps Script.
-inline constexpr std::size_t kBatchSize = 120;
+// Quantas entradas vao num POST. Lote pequeno de proposito: o servidor
+// antigo recusou o lote de 120 da build 48 com erro_interno (teste do
+// Marcio em 2026-12-12, fila com 110+ segurando). 25 mantem o corpo leve
+// e, se ainda recusar, o lote divide ate isolar o relatorio problematico.
+inline constexpr std::size_t kBatchSize = 25;
+
+// Depois de uma recusa do servidor (erro_interno), o proximo lote vai com
+// metade do tamanho, ate 1. Assim um relatorio envenenado nao trava a
+// fila inteira: os bons saem nos lotes menores e ele fica isolado.
+inline std::size_t batchLimitAfterServerRefusal(std::size_t currentLimit) {
+    if (currentLimit <= 1) return 1;
+    return currentLimit / 2;
+}
+
+// Depois de um envio confirmado, o lote volta a crescer (dobra) ate o teto.
+inline std::size_t batchLimitAfterSuccess(std::size_t currentLimit) {
+    if (currentLimit >= kBatchSize) return kBatchSize;
+    std::size_t grown = currentLimit * 2;
+    return grown > kBatchSize ? kBatchSize : grown;
+}
+
+// Relatorio unico recusado varias vezes seguidas vai para quarentena
+// (guardado em disco, fora da fila de envio) para nao travar os demais.
+// Mas se muitos seguidos falham, o problema e do servidor, nao dos
+// relatorios: para de quarentenar e volta a espera crescente normal.
+inline constexpr std::size_t kMaxQuarantineStreak = 3;
+inline bool shouldQuarantine(std::size_t sentCount, std::size_t singleRefusalStreak) {
+    return sentCount == 1 && singleRefusalStreak <= kMaxQuarantineStreak;
+}
 
 // Envia sozinho quando juntar isto de entradas elegiveis...
 inline constexpr std::size_t kSendThreshold = 10;

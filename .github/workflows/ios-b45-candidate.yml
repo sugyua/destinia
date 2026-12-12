@@ -1,7 +1,7 @@
-name: Destinia iOS Build 48 (fila de reenvio da telemetria)
+name: Destinia iOS Build 49 (telemetria: lote legado adaptativo)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49]
     paths:
       - 'ios/TCIProbe/**'
       - '.github/workflows/ios-b45-candidate.yml'
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: destinia-b48-candidate
+  group: destinia-b49-candidate
   cancel-in-progress: true
 
 jobs:
@@ -549,9 +549,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.48</string>
+            <string>0.5.7.49</string>
             <key>CFBundleVersion</key>
-            <string>48</string>
+            <string>49</string>
             <key>NSCameraUsageDescription</key>
             <string>Escanear o QR de configuracao da telemetria Destinia.</string>
             <key>MinimumOSVersion</key>
@@ -611,7 +611,7 @@ jobs:
       - name: Upload TCIProbe IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Destinia-iOS-B48
+          name: Destinia-iOS-B49
           path: /tmp/TCIProbe-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
