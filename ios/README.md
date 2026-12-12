@@ -1,8 +1,15 @@
 # Destinia para iOS — emulação ARM32
 
-Este diretório contém o port nativo iOS, mantido na branch [`ios/unicorn-poc`](https://github.com/sugyua/destinia/tree/ios/unicorn-poc).
+Este diretório contém o port nativo iOS. A **fonte canônica é a build 47
+(0.5.7.47)**, integrada à `main` — ver
+[`docs/BUILD47-OFICIAL.md`](../docs/BUILD47-OFICIAL.md) para estado atual,
+reconciliação e plano de teste no iPhone. A build 44 continua preservada na
+branch `ios/oficial`; o histórico 35–47 está em
+[`docs/CHANGELOG-35-47.md`](../docs/CHANGELOG-35-47.md).
+As seções abaixo descrevem a base do port (até a v0.5.3) e não foram
+reescritas nesta oficialização.
 
-## Versão Atual do Port iOS: v0.5.3 (Build 20)
+## Versão Atual do Port iOS: v0.5.7 (Build 47)
 
 - **Jogo Android original:** Gamevil/Everple **1.0.6**, package `game.destiniaeng`. A biblioteca `libdestinia_jni.so` e os assets originais são executados na CPU ARM32 via Unicorn TCI com acelerações nativas C++.
 - **Projeto expandido Windows:** **0.17.4 Beta**, declarado em [`VERSION`](../VERSION), com mecânicas e interfaces implementadas nos adaptadores `host/`, `host_zoom/`, `web/` e `common/`.
