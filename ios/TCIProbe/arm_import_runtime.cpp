@@ -1,0 +1,2781 @@
+#include "arm_import_runtime.h"
+#include "DestiniaSound.h"
+#include "destinia_screenfx.h"
+#include "destinia_single_mode.h"
+#include "stall_watchdog.h"
+#include "portuguese_text.h"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cctype>
+#include <climits>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <vector>
+
+namespace destinia {
+namespace {
+
+// Fase 2: som nativo. Compilar com -DDESTINIA_NATIVE_SOUND=0 volta ao
+// comportamento antigo (chamadas de som ignoradas).
+#ifndef DESTINIA_NATIVE_SOUND
+#define DESTINIA_NATIVE_SOUND 1
+#endif
+
+constexpr uint32_t kHeapBase = 0x30000000;
+constexpr uint32_t kHeapSize = 0x04000000;
+constexpr uint32_t kTestBase = 0x33ff0000;
+constexpr uint32_t kReturn = 0x20002000;
+constexpr uint32_t kMaxTransfer = 0x100000;
+const char *const kImplemented[] = {
+    "__aeabi_idiv", "__aeabi_idivmod", "__aeabi_ldivmod",
+    "__aeabi_lmul", "__aeabi_uidiv", "__aeabi_uidivmod",
+    "memcpy", "memset", "strlen", "strcpy", "strncmp",
+    "strstr", "malloc", "free", "clock",
+    "fopen", "fclose", "fread", "fwrite", "fseek", "ftell", "remove",
+    "sprintf"
+};
+
+// Tabelas da mistura "screen" RGB565 (build 35, Fase 0): o mesmo calculo
+// inteiro do desenho original, pre-computado. Troca varias multiplicacoes
+// por pixel por uma consulta a tabela, sem mudar nenhum resultado.
+constexpr std::array<std::array<uint16_t, 32>, 32> makeScreen5() {
+    std::array<std::array<uint16_t, 32>, 32> t{};
+    for (uint32_t d = 0; d < 32; ++d)
+        for (uint32_t src = 0; src < 32; ++src)
+            t[d][src] = static_cast<uint16_t>(31u - (((31u - d) * (31u - src)) >> 5));
+    return t;
+}
+constexpr std::array<std::array<uint16_t, 64>, 64> makeScreen6() {
+    std::array<std::array<uint16_t, 64>, 64> t{};
+    for (uint32_t d = 0; d < 64; ++d)
+        for (uint32_t src = 0; src < 64; ++src)
+            t[d][src] = static_cast<uint16_t>(63u - (((63u - d) * (63u - src)) >> 6));
+    return t;
+}
+constexpr auto kScreen5 = makeScreen5();
+constexpr auto kScreen6 = makeScreen6();
+inline uint16_t blendScreen16(uint16_t dstPixel, uint16_t color) {
+    const uint16_t r = kScreen5[dstPixel >> 11][color >> 11];
+    const uint16_t g = kScreen6[(dstPixel >> 5) & 63u][(color >> 5) & 63u];
+    const uint16_t b = kScreen5[dstPixel & 31u][color & 31u];
+    return static_cast<uint16_t>((r << 11) | (g << 5) | b);
+}
+}
+
+ArmImportRuntime::ArmImportRuntime(
+    uc_engine *engine, const std::map<std::string, uint32_t> &addresses)
+    : uc_(engine), names_(addresses) {
+    for (const auto &entry : names_) reverse_[entry.second] = entry.first;
+    for (const auto *name : kImplemented) {
+        if (names_.count(name)) ++implemented_;
+    }
+}
+
+ArmImportRuntime::~ArmImportRuntime() {
+    for (const auto &entry : files_) std::fclose(entry.second);
+    if (hook_) uc_hook_del(uc_, hook_);
+    if (jniHook_) uc_hook_del(uc_, jniHook_);
+    if (profileHook_) uc_hook_del(uc_, profileHook_);
+    for (uc_hook hook:stallEntryHooks_) uc_hook_del(uc_,hook);
+    if (fastFillHook_) uc_hook_del(uc_, fastFillHook_);
+    if (fastSpriteHook_) uc_hook_del(uc_, fastSpriteHook_);
+    if (fastDodgeHook_) uc_hook_del(uc_, fastDodgeHook_);
+    if (fastSimpleClipHook_) uc_hook_del(uc_, fastSimpleClipHook_);
+    if (fastPxlMultiplyHook_) uc_hook_del(uc_, fastPxlMultiplyHook_);
+    if (fastAlphaHook_) uc_hook_del(uc_, fastAlphaHook_);
+    if (fastAlpha16Hook_) uc_hook_del(uc_,fastAlpha16Hook_);
+    if (fastDrawScreenHook_) uc_hook_del(uc_,fastDrawScreenHook_);
+    if (fastDrawAlpScreenHook_) uc_hook_del(uc_,fastDrawAlpScreenHook_);
+    if (fastBrightScreenHook_) uc_hook_del(uc_,fastBrightScreenHook_);
+    if (fastDarkScreenHook_) uc_hook_del(uc_,fastDarkScreenHook_);
+    if (fastGrayScreenHook_) uc_hook_del(uc_,fastGrayScreenHook_);
+    if (fastBlurScreenHook_) uc_hook_del(uc_,fastBlurScreenHook_);
+    if (singleModeHook_) uc_hook_del(uc_,singleModeHook_);
+    // Unicorn must release the borrowed host memory before vector storage dies.
+    if (hasDirectHeap_)
+        uc_mem_unmap(uc_,kHeapBase,kHeapSize);
+}
+
+unsigned ArmImportRuntime::implementedCount() const { return implemented_; }
+
+const std::map<uint32_t,uint64_t> &ArmImportRuntime::profiledBlocks() const {
+    return profileBlocks_;
+}
+std::pair<uint64_t,uint64_t> ArmImportRuntime::directAccessCounts() const {
+    return {directFillRows_,directSpriteColumns_};
+}
+
+void ArmImportRuntime::onProfileBlock(
+    uc_engine *,uint64_t address,uint32_t,void *user) {
+    ++static_cast<ArmImportRuntime *>(user)->profileBlocks_[
+        static_cast<uint32_t>(address)&~1u];
+}
+
+// Only selected guest function entries are observed; no per-block profiler is left enabled.
+// An observed entry PC is a checkpoint, NOT the precise current PC during a freeze.
+void ArmImportRuntime::onStallFunctionEntry(
+    uc_engine *,uint64_t address,uint32_t,void *) {
+    g_lastGuestFunctionEntryPc.store(
+        static_cast<uint32_t>(address)&~1u,std::memory_order_relaxed);
+}
+bool ArmImportRuntime::enableStallFunctionCheckpoints(
+    const std::vector<uint32_t> &entries,std::string &error) {
+    std::set<uint32_t> unique;
+    for(uint32_t pc:entries) {
+        pc&=~1u;
+        if (!unique.insert(pc).second) continue;
+        uc_hook hook=0;
+        const uc_err e=uc_hook_add(
+            uc_,&hook,UC_HOOK_CODE,
+            reinterpret_cast<void *>(onStallFunctionEntry),this,pc,pc);
+        if (e!=UC_ERR_OK) {
+            error=std::string("Stall entry hook: ")+uc_strerror(e);
+            for (uc_hook old:stallEntryHooks_) uc_hook_del(uc_,old);
+            stallEntryHooks_.clear();
+            return false;
+        }
+        stallEntryHooks_.push_back(hook);
+    }
+    return true;
+}
+
+// The original Thumb pixel loop at +0xac70 writes one RGB565 pixel
+// per instruction iteration. Replace only that loop (not its clipping,
+// blend mode, bounds checks or caller) with one emulated-memory write.
+// The patch lives in Unicorn RAM; the original .so on disk is unchanged.
+bool ArmImportRuntime::enableNativeFillRect(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t loop=imageBase+0x0000ac70;
+    uint16_t original=0;
+    if (!readBytes(loop,&original,sizeof(original)) ||
+        original!=0x801d) {
+        error="RGB565 hot loop signature mismatch";
+        return false;
+    }
+    const uint16_t skipPixelLoop=0xe002; // Thumb: b +4 (to loop+8).
+    if (!writeBytes(loop,&skipPixelLoop,sizeof(skipPixelLoop))) {
+        error="Nao foi possivel ativar fast fill ARM32";
+        return false;
+    }
+    const uc_err e=uc_hook_add(
+        uc_,&fastFillHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastFillRow),this,loop,loop);
+    if (e!=UC_ERR_OK) {
+        writeBytes(loop,&original,sizeof(original));
+        error=std::string("Hook de preenchimento: ")+uc_strerror(e);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastFillRow(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *runtime=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t begin=0,end=0,color=0;
+    if (!runtime->readReg(UC_ARM_REG_R3,begin) ||
+        !runtime->readReg(UC_ARM_REG_R2,end) ||
+        !runtime->readReg(UC_ARM_REG_R5,color)) {
+        runtime->fail("RGB565 fill: falha nos registradores"); return;
+    }
+    if (end<=begin || (end-begin)>400u*240u*2u ||
+        ((end-begin)&1u)) {
+        runtime->fail("RGB565 fill: intervalo ARM32 invalido"); return;
+    }
+    const bool direct=runtime->hasDirectHeap_ &&
+        begin>=kHeapBase &&
+        static_cast<uint64_t>(end)<=
+            static_cast<uint64_t>(kHeapBase)+kHeapSize;
+    if (direct) {
+        uint8_t *dst=runtime->directHeap_.data()+begin-kHeapBase;
+        const uint8_t lo=static_cast<uint8_t>(color);
+        const uint8_t hi=static_cast<uint8_t>(color>>8);
+        for (size_t i=0;i<end-begin;i+=2) {
+            dst[i]=lo;
+            dst[i+1]=hi;
+        }
+        ++runtime->directFillRows_;
+    } else {
+        std::vector<uint16_t> pixels(
+            (end-begin)/2,static_cast<uint16_t>(color));
+        if (!runtime->writeBytes(begin,pixels.data(),end-begin))
+            runtime->fail("RGB565 fill: destino ARM32 invalido");
+    }
+}
+
+// Optimized version of the Thumb image/palette column at Grp_drawClipWImageP
+// +0x206. The surrounding sprite clipping and rendering modes remain ARM32.
+bool ArmImportRuntime::enableNativeSpriteColumn(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t loop=imageBase+0x0000bd96;
+    uint16_t original=0;
+    if (!readBytes(loop,&original,sizeof(original)) || original!=0x5cf2) {
+        error="Sprite ARM32 hot loop signature mismatch";
+        return false;
+    }
+    const uint16_t skipColumn=0xe00c; // Thumb b to +0x1c, 0xbdb2.
+    if (!writeBytes(loop,&skipColumn,sizeof(skipColumn))) {
+        error="Nao foi possivel ativar native sprite";
+        return false;
+    }
+    const uc_err e=uc_hook_add(
+        uc_,&fastSpriteHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastSpriteColumn),this,loop,loop);
+    if (e!=UC_ERR_OK) {
+        writeBytes(loop,&original,sizeof(original));
+        error=std::string("Sprite hook: ")+uc_strerror(e);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastSpriteColumn(
+    uc_engine *,uint64_t,uint32_t,void *opaque) {
+    auto *runtime=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t src=0,dst=0,palette=0,grp=0,stack=0,col=0;
+    if (!runtime->readReg(UC_ARM_REG_R6,src) ||
+        !runtime->readReg(UC_ARM_REG_R5,dst) ||
+        !runtime->readReg(UC_ARM_REG_R7,palette) ||
+        !runtime->readReg(UC_ARM_REG_R8,grp) ||
+        !runtime->readReg(UC_ARM_REG_SP,stack) ||
+        !runtime->readReg(UC_ARM_REG_R3,col)) {
+        runtime->fail("Sprite ARM32: registradores invalidos"); return;
+    }
+    uint32_t countRaw=0,stepRaw=0,key=0;
+    if (!runtime->readBytes(stack+0x78,&countRaw,4) ||
+        !runtime->readBytes(stack+0x24,&stepRaw,4) ||
+        !runtime->readBytes(grp+0x50,&key,4)) {
+        runtime->fail("Sprite ARM32: metadados invalidos"); return;
+    }
+    const int32_t count=static_cast<int32_t>(countRaw);
+    const int32_t step=static_cast<int32_t>(stepRaw);
+    if (col!=0 || count<1 || count>1024 || !step) {
+        runtime->fail("Sprite ARM32: coluna fora dos limites"); return;
+    }
+    const int64_t last=static_cast<int64_t>(dst)+
+        static_cast<int64_t>(count-1)*step;
+    const int64_t first=std::min<int64_t>(dst,last);
+    const int64_t after=std::max<int64_t>(dst,last)+2;
+    if (first<1 || after>UINT32_MAX ||
+        after-first>1024*1024) {
+        runtime->fail("Sprite ARM32: framebuffer fora dos limites"); return;
+    }
+    // Hot path: avoid heap allocations for each of hundreds of columns.
+    // Optimization: Cache palette lookup if palette pointer has not changed,
+    // avoiding redundant 512-byte copies per column across the frame.
+    std::array<uint8_t,1024> indices;
+    if (!runtime->readBytes(src,indices.data(),static_cast<size_t>(count))) {
+        runtime->fail("Sprite ARM32: leitura de indices invalida"); return;
+    }
+    if (runtime->lastSpritePalettePtr_ != palette) {
+        if (!runtime->readBytes(palette,runtime->cachedSpriteColors_.data(),runtime->cachedSpriteColors_.size()*2)) {
+            runtime->fail("Sprite ARM32: leitura de paleta invalida"); return;
+        }
+        runtime->lastSpritePalettePtr_ = palette;
+    }
+    const auto &colors = runtime->cachedSpriteColors_;
+    const bool direct=runtime->hasDirectHeap_ &&
+        first>=kHeapBase &&
+        after<=static_cast<int64_t>(kHeapBase)+kHeapSize;
+    if (direct) {
+        uint8_t *heap=runtime->directHeap_.data();
+        const int64_t base=static_cast<int64_t>(dst)-kHeapBase;
+        for (int32_t i=0;i<count;++i) {
+            const uint16_t color=colors[indices[static_cast<size_t>(i)]];
+            if (color==key) continue;
+            const size_t offset=static_cast<size_t>(
+                base+static_cast<int64_t>(i)*step);
+            heap[offset]=static_cast<uint8_t>(color);
+            heap[offset+1]=static_cast<uint8_t>(color>>8);
+        }
+        ++runtime->directSpriteColumns_;
+    } else {
+        std::vector<uint8_t> pixels(static_cast<size_t>(after-first));
+        if (!runtime->readBytes(
+                static_cast<uint32_t>(first),pixels.data(),pixels.size())) {
+            runtime->fail("Sprite ARM32: leitura de pixels invalida"); return;
+        }
+        for (int32_t i=0;i<count;++i) {
+            const uint16_t color=colors[indices[static_cast<size_t>(i)]];
+            if (color==key) continue;
+            const auto position=static_cast<size_t>(
+                static_cast<int64_t>(dst)+static_cast<int64_t>(i)*step-first);
+            pixels[position]=static_cast<uint8_t>(color);
+            pixels[position+1]=static_cast<uint8_t>(color>>8);
+        }
+        if (!runtime->writeBytes(
+                static_cast<uint32_t>(first),pixels.data(),pixels.size())) {
+            runtime->fail("Sprite ARM32: escrita de pixels invalida"); return;
+        }
+    }
+    const uint32_t nextDst=static_cast<uint32_t>(
+        static_cast<int64_t>(dst)+static_cast<int64_t>(count)*step);
+    if (!runtime->writeReg(UC_ARM_REG_R5,nextDst) ||
+        !runtime->writeReg(UC_ARM_REG_R3,static_cast<uint32_t>(count))) {
+        runtime->fail("Sprite ARM32: falha ao atualizar coluna");
+    }
+}
+
+// Original Thumb _Grp_pxlMultiply at Android ELF +0x9014.
+// Only its RGB565 component multiplication is replaced by native C++.
+// Game memory, clipping, scheduling and the original .so remain unchanged.
+// The exact image signature and GOT layout are pinned to Android 1.0.6.
+bool ArmImportRuntime::enableNativePxlMultiply(
+    uint32_t imageBase,std::string &error) {
+    const uint32_t entry=imageBase+0x00009014u;
+    uint16_t op0=0,op1=0;
+    uint32_t literal=0;
+    if (!readBytes(entry,&op0,sizeof(op0)) ||
+        !readBytes(entry+2,&op1,sizeof(op1)) ||
+        !readBytes(imageBase+0x90a4u,&literal,sizeof(literal)) ||
+        op0!=0xb5f0u || op1!=0x464fu || literal!=0x0003b0a2u) {
+        error="PxlMultiply: assinatura Thumb original inesperada";
+        return false;
+    }
+    // Original: add r3,pc at +0x9022 (Thumb PC = +4), plus literal.
+    pxlMultiplyGotBase_=imageBase+0x9026u+literal;
+    const uint16_t returnToLR=0x4770u; // Thumb bx lr
+    if (!writeBytes(entry,&returnToLR,sizeof(returnToLR))) {
+        error="PxlMultiply: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked=uc_hook_add(
+        uc_,&fastPxlMultiplyHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastPxlMultiply),this,entry,entry);
+    if (hooked!=UC_ERR_OK) {
+        writeBytes(entry,&op0,sizeof(op0));
+        error=std::string("PxlMultiply: hook: ")+uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastPxlMultiply(
+    uc_engine *,uint64_t,uint32_t,void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    // Read the actual original ARM32 RGB565 configuration lazily: those
+    // globals may be initialized by initGame after hooks are installed.
+    if (!rt->pxlMultiplyConfigReady_) {
+        constexpr std::array<uint32_t,8> offsets={
+            0x2b0u,0xbcu,0x1e0u,0x198u,0x118u,0xf8u,0x1e4u,0x170u
+        };
+        for (size_t i=0;i<offsets.size();++i) {
+            uint32_t pointer=0,value=0;
+            if (!rt->readBytes(rt->pxlMultiplyGotBase_+offsets[i],
+                               &pointer,sizeof(pointer)) ||
+                !pointer ||
+                !rt->readBytes(pointer,&value,sizeof(value))) {
+                rt->fail("PxlMultiply: nao leu parametros RGB565");
+                return;
+            }
+            rt->pxlMultiplyConfig_[i]=value;
+        }
+        // This acceleration must not silently change a different source
+        // color model: refuse unexpected masks or shift counts.
+        const auto &x=rt->pxlMultiplyConfig_;
+        if (x[0]!=63u || x[1]!=11u || x[2]!=31u ||
+            x[3]!=31u || x[4]!=5u || x[5]!=5u ||
+            x[6]!=6u || x[7]!=5u) {
+            char buf[200];
+            std::snprintf(buf,sizeof(buf),
+                "PxlMultiply: RGB565 inesperado %u/%u/%u/%u/%u/%u/%u/%u",
+                x[0],x[1],x[2],x[3],x[4],x[5],x[6],x[7]);
+            rt->fail(buf);
+            return;
+        }
+        rt->pxlMultiplyConfigReady_=true;
+    }
+    uint32_t a=0,b=0,savedR8=0,savedR9=0;
+    if (!rt->readReg(UC_ARM_REG_R0,a) ||
+        !rt->readReg(UC_ARM_REG_R1,b) ||
+        !rt->readReg(UC_ARM_REG_R8,savedR8) ||
+        !rt->readReg(UC_ARM_REG_R9,savedR9)) {
+        rt->fail("PxlMultiply: argumentos ARM32 invalidos");
+        return;
+    }
+    // Faithful arithmetic order from original Thumb shifts/muls/orrs.
+    const auto &x=rt->pxlMultiplyConfig_;
+    const uint32_t hi=(((a>>x[1])&x[3])*((b>>x[1])&x[3])>>x[4])<<x[1];
+    const uint32_t mid=(((a>>x[5])&x[0])*((b>>x[5])&x[0])>>x[6])<<x[5];
+    const uint32_t low=((a&x[2])*(b&x[2]))>>x[7];
+    const uint32_t result=(hi|mid|low)&0xffffu;
+    // ARM r2/r3 get original r8/r9 during the function's pop sequence.
+    // Original r1 finishes masked; r12 holds the masked second mid-channel.
+    if (!rt->writeReg(UC_ARM_REG_R0,result) ||
+        !rt->writeReg(UC_ARM_REG_R1,b&x[2]) ||
+        !rt->writeReg(UC_ARM_REG_R2,savedR8) ||
+        !rt->writeReg(UC_ARM_REG_R3,savedR9) ||
+        !rt->writeReg(UC_ARM_REG_R12,(b>>x[5])&x[0])) {
+        rt->fail("PxlMultiply: nao atualizou resultado ARM32");
+        return;
+    }
+    ++rt->nativePxlMultiplyCalls_;
+}
+
+// Original Android 1.0.6 Thumb loop at ELF +0xb5f2. Only the opaque
+// palette-copy pixel loop in Grp_drawSimpleClipWImageP is replaced;
+// all clipping, draw modes, row strides and function returns stay in ARM32.
+// The .so file on disk is NEVER modified.
+bool ArmImportRuntime::enableNativeSimpleClipRow(
+    uint32_t imageBase,std::string &error) {
+    const uint32_t loop=imageBase+0x0000b5f2u;
+    uint16_t original=0;
+    if (!readBytes(loop,&original,sizeof(original)) ||
+        original!=0x780du) {
+        error="SimpleClip: assinatura Thumb inesperada";
+        return false;
+    }
+    // Thumb B from 0xb5f2 (PC=b5f6) to 0xb604 (post-pixel row logic).
+    const uint16_t skipPixelLoop=0xe007u;
+    if (!writeBytes(loop,&skipPixelLoop,sizeof(skipPixelLoop))) {
+        error="SimpleClip: nao foi possivel substituir pixel loop";
+        return false;
+    }
+    const uc_err hooked=uc_hook_add(
+        uc_,&fastSimpleClipHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastSimpleClipRow),this,loop,loop);
+    if (hooked!=UC_ERR_OK) {
+        writeBytes(loop,&original,sizeof(original));
+        error=std::string("SimpleClip: hook: ")+uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastSimpleClipRow(
+    uc_engine *,uint64_t,uint32_t,void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t src=0,dst=0,palette=0,width=0,col=0;
+    if (!rt->readReg(UC_ARM_REG_R1,src) ||
+        !rt->readReg(UC_ARM_REG_R0,dst) ||
+        !rt->readReg(UC_ARM_REG_R2,palette) ||
+        !rt->readReg(UC_ARM_REG_R4,width) ||
+        !rt->readReg(UC_ARM_REG_R3,col)) {
+        rt->fail("SimpleClip: registradores ARM32 invalidos"); return;
+    }
+    const uint64_t finalSrc=static_cast<uint64_t>(src)+width;
+    const uint64_t finalDst=static_cast<uint64_t>(dst)+width*2u;
+    if (col!=0 || width==0 || width>1024 ||
+        finalSrc>UINT32_MAX || finalDst>UINT32_MAX ||
+        static_cast<uint64_t>(palette)+512u>UINT32_MAX) {
+        rt->fail("SimpleClip: endereco ou largura invalidos"); return;
+    }
+    std::array<uint8_t,1024> indices{};
+    std::array<uint16_t,256> colors{};
+    if (!rt->readBytes(src,indices.data(),width) ||
+        !rt->readBytes(palette,colors.data(),512u)) {
+        rt->fail("SimpleClip: fonte ou paleta invalida"); return;
+    }
+    const bool direct=rt->hasDirectHeap_ &&
+        dst>=kHeapBase &&
+        finalDst<=static_cast<uint64_t>(kHeapBase)+kHeapSize;
+    std::array<uint8_t,2048> copy{};
+    uint8_t *pixels=direct
+        ? rt->directHeap_.data()+(dst-kHeapBase)
+        : copy.data();
+    uint16_t lastColor=0;
+    for (uint32_t i=0;i<width;++i) {
+        lastColor=colors[indices[i]];
+        pixels[i*2]=static_cast<uint8_t>(lastColor);
+        pixels[i*2+1]=static_cast<uint8_t>(lastColor>>8);
+    }
+    if (!direct && !rt->writeBytes(dst,copy.data(),width*2u)) {
+        rt->fail("SimpleClip: escrita RGB565 invalida"); return;
+    }
+    if (!rt->writeReg(UC_ARM_REG_R0,static_cast<uint32_t>(finalDst)) ||
+        !rt->writeReg(UC_ARM_REG_R1,static_cast<uint32_t>(finalSrc)) ||
+        !rt->writeReg(UC_ARM_REG_R3,width) ||
+        !rt->writeReg(UC_ARM_REG_R5,lastColor)) {
+        rt->fail("SimpleClip: nao atualizou os registradores ARM32"); return;
+    }
+    ++rt->nativeSimpleClipRows_;
+}
+
+// Dodge16: blend a full RGB565 row in C++ rather than interpret its original
+// Thumb pixel loop. The source .so remains unchanged; only guest RAM is patched.
+// ELF signature and hook offset are pinned to Android 1.0.6 (SHA256 audited).
+bool ArmImportRuntime::enableNativeDodge16(
+    uint32_t imageBase,std::string &error) {
+    const uint32_t loop=imageBase+0x00009590u;
+    uint16_t original=0;
+    if (!readBytes(loop,&original,sizeof(original)) ||
+        original!=0x4645u) {
+        error="Dodge16: assinatura Thumb inesperada";
+        return false;
+    }
+    // Thumb B: branch from 0x9590 (PC=0x9594) to 0x95fa.
+    // Original row advances (r8 and destination) stay in ARM32.
+    const uint16_t skipPixelLoop=0xe033u;
+    if (!writeBytes(loop,&skipPixelLoop,sizeof(skipPixelLoop))) {
+        error="Dodge16: falha ao substituir loop Thumb";
+        return false;
+    }
+    const uc_err hooked=uc_hook_add(
+        uc_,&fastDodgeHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastDodgeRow),this,loop,loop);
+    if (hooked!=UC_ERR_OK) {
+        writeBytes(loop,&original,sizeof(original));
+        error=std::string("Dodge16: hook: ")+uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastDodgeRow(
+    uc_engine *,uint64_t,uint32_t,void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t dst=0,src=0,width=0,grp=0,got=0,stack=0;
+    if (!rt->readReg(UC_ARM_REG_R0,dst) ||
+        !rt->readReg(UC_ARM_REG_R8,src) ||
+        !rt->readReg(UC_ARM_REG_R9,width) ||
+        !rt->readReg(UC_ARM_REG_R10,grp) ||
+        !rt->readReg(UC_ARM_REG_R12,got) ||
+        !rt->readReg(UC_ARM_REG_SP,stack)) {
+        rt->fail("Dodge16: registradores invalidos"); return;
+    }
+    uint32_t strideRaw=0,palettePtr=0,key=0;
+    if (!rt->readBytes(stack+4u,&strideRaw,4) ||
+        !rt->readBytes(stack+8u,&palettePtr,4) ||
+        !rt->readBytes(grp+0x50u,&key,4)) {
+        rt->fail("Dodge16: metadados invalidos"); return;
+    }
+    const int64_t stride=static_cast<int32_t>(strideRaw);
+    if (width<1 || width>1024 || !palettePtr) {
+        rt->fail("Dodge16: dimensoes invalidas"); return;
+    }
+    const int64_t last=static_cast<int64_t>(dst)+
+        static_cast<int64_t>(width-1)*stride;
+    const int64_t first=std::min<int64_t>(dst,last);
+    const int64_t after=std::max<int64_t>(dst,last)+2;
+    if (first<1 || after>UINT32_MAX ||
+        after-first>1024*1024) {
+        rt->fail("Dodge16: destino invalido"); return;
+    }
+    std::array<uint8_t,1024> indices{};
+    std::array<uint16_t,256> colors{};
+    if (!rt->readBytes(src,indices.data(),width) ||
+        !rt->readBytes(palettePtr,colors.data(),colors.size()*2)) {
+        rt->fail("Dodge16: indices/paleta invalidos"); return;
+    }
+    // The original function loads three channel masks through its GOT.
+    // Keep the original guest masks, rather than assuming RGB565 constants.
+    std::array<uint32_t,3> masks{};
+    constexpr std::array<uint32_t,3> offsets={0x7cu,0x2c8u,0x214u};
+    for (size_t i=0;i<offsets.size();++i) {
+        uint32_t addr=0;
+        if (!rt->readBytes(got+offsets[i],&addr,4) || !addr ||
+            !rt->readBytes(addr,&masks[i],4)) {
+            rt->fail("Dodge16: mascara RGB565 ausente"); return;
+        }
+    }
+    const bool direct=rt->hasDirectHeap_ &&
+        first>=kHeapBase &&
+        after<=static_cast<int64_t>(kHeapBase)+kHeapSize;
+    std::vector<uint8_t> copy;
+    uint8_t *pixels=nullptr;
+    if (direct) {
+        pixels=rt->directHeap_.data();
+    } else {
+        copy.resize(static_cast<size_t>(after-first));
+        if (!rt->readBytes(
+                static_cast<uint32_t>(first),copy.data(),copy.size())) {
+            rt->fail("Dodge16: leitura RGB565 invalida"); return;
+        }
+        pixels=copy.data();
+    }
+    const int64_t origin=direct?kHeapBase:first;
+    bool modified=false;
+    for (uint32_t i=0;i<width;++i) {
+        const uint16_t color=colors[indices[i]];
+        if (color==key) continue;
+        const size_t pos=static_cast<size_t>(
+            static_cast<int64_t>(dst)+static_cast<int64_t>(i)*stride-origin);
+        const uint16_t existing=static_cast<uint16_t>(
+            pixels[pos]|(static_cast<uint16_t>(pixels[pos+1])<<8));
+        uint32_t merged=0;
+        for (const uint32_t mask:masks) {
+            merged|=std::min<uint32_t>(
+                (existing&mask)+(color&mask),mask);
+        }
+        pixels[pos]=static_cast<uint8_t>(merged);
+        pixels[pos+1]=static_cast<uint8_t>(merged>>8);
+        modified=true;
+    }
+    if (modified && !direct &&
+        !rt->writeBytes(
+            static_cast<uint32_t>(first),copy.data(),copy.size())) {
+        rt->fail("Dodge16: escrita RGB565 invalida"); return;
+    }
+    // The instruction at 0x95f0 normally loads the byte stride into r7;
+    // it is inside the skipped loop, so restore that live register here.
+    if (!rt->writeReg(UC_ARM_REG_R7,strideRaw)) {
+        rt->fail("Dodge16: nao atualizou passo ARM32"); return;
+    }
+    ++rt->nativeDodgeRows_;
+}
+
+// Exact Thumb alpha row from Gamevil libdestinia_jni.so (SHA256 recorded in
+// ios/tools/audit_game_source.py). Leaves row arithmetic/clipping to ARM32;
+// replaces only the per-pixel Grp_drawWPNImage loop at ELF +0xb0ee.
+// This is opt-in until framebuffer hashes and live game tests pass.
+bool ArmImportRuntime::enableNativeAlphaRow(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t loop=imageBase+0x0000b0ee;
+    uint16_t original=0;
+    if (!readBytes(loop,&original,sizeof(original)) ||
+        original!=0x5d3b) {
+        error="Grp_drawWPNImage alpha signature mismatch";
+        return false;
+    }
+    // Thumb B from 0xb0ee to 0xb11c: skip 0x2a bytes after PC +4.
+    const uint16_t skipPixelLoop=0xe015;
+    if (!writeBytes(loop,&skipPixelLoop,sizeof(skipPixelLoop))) {
+        error="Nao foi possivel substituir alpha Thumb";
+        return false;
+    }
+    const uc_err hooked=uc_hook_add(
+        uc_,&fastAlphaHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastAlphaRow),this,loop,loop);
+    if (hooked!=UC_ERR_OK) {
+        writeBytes(loop,&original,sizeof(original));
+        error=std::string("Hook alpha RGB565: ")+uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastAlphaRow(
+    uc_engine *,uint64_t,uint32_t,void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t src=0,srcPalette=0,dst=0,count=0,col=0;
+    uint32_t baseAlpha=0,alphaOffset=0,alphaFlag=0;
+    if (!rt->readReg(UC_ARM_REG_R7,src) ||
+        !rt->readReg(UC_ARM_REG_R6,srcPalette) ||
+        !rt->readReg(UC_ARM_REG_R5,dst) ||
+        !rt->readReg(UC_ARM_REG_R8,count) ||
+        !rt->readReg(UC_ARM_REG_R4,col) ||
+        !rt->readReg(UC_ARM_REG_R9,baseAlpha) ||
+        !rt->readReg(UC_ARM_REG_R10,alphaOffset) ||
+        !rt->readReg(UC_ARM_REG_R11,alphaFlag)) {
+        rt->fail("Alpha row: registradores ARM32 indisponiveis"); return;
+    }
+    if (col!=0 || count==0 || count>400 ||
+        static_cast<uint64_t>(dst)+count*2u>UINT32_MAX ||
+        static_cast<uint64_t>(srcPalette)+count*2u>UINT32_MAX ||
+        static_cast<uint64_t>(src)+count>UINT32_MAX) {
+        rt->fail("Alpha row: dimensoes/endereco invalidos"); return;
+    }
+    std::array<uint8_t,400> alphaCodes{};
+    std::array<uint16_t,400> palette{};
+    std::array<uint16_t,400> destination{};
+    if (!rt->readBytes(src,alphaCodes.data(),count) ||
+        !rt->readBytes(srcPalette,palette.data(),count*2u) ||
+        !rt->readBytes(dst,destination.data(),count*2u)) {
+        rt->fail("Alpha row: leitura da memoria falhou"); return;
+    }
+    constexpr uint32_t mask=0x07e0f81f;
+    uint32_t lastDst=0,lastSrc=0,lastBlend=0;
+    bool hasBlended=false;
+    bool modified=false;
+    for (uint32_t i=0;i<count;++i) {
+        const uint32_t index=alphaCodes[i];
+        const uint32_t opacity=index
+            ? ((alphaOffset+index+alphaFlag)&0xffffu)
+            : (baseAlpha&0xffffu);
+        if (opacity>14) continue;
+        const uint16_t color=palette[i];
+        if (opacity==0) {
+            destination[i]=color;
+            modified=true;
+            continue;
+        }
+        const uint16_t existing=destination[i];
+        const uint32_t packedDst=
+            (static_cast<uint32_t>(existing) |
+             (static_cast<uint32_t>(existing)<<16))&mask;
+        const uint32_t packedSrc=
+            (static_cast<uint32_t>(color) |
+             (static_cast<uint32_t>(color)<<16))&mask;
+        const uint32_t delta=packedDst-packedSrc;
+        const uint32_t product=delta*opacity;
+        const int32_t scaled=static_cast<int32_t>(product)>>4;
+        const uint32_t blended=(packedSrc+static_cast<uint32_t>(scaled))&mask;
+        destination[i]=static_cast<uint16_t>(
+            blended|(blended>>16));
+        modified=true;
+        hasBlended=true;
+        lastDst=packedDst;
+        lastSrc=packedSrc;
+        lastBlend=blended;
+    }
+    if (modified &&
+        !rt->writeBytes(dst,destination.data(),count*2u)) {
+        rt->fail("Alpha row: escrita RGB565 falhou"); return;
+    }
+    if (hasBlended) {
+        // Preserve final exported ALPHA16 temporaries. PC-relative GOT is
+        // fixed for the original, version-pinned binary. No assumptions
+        // about host pointers or data layouts.
+        const uint32_t gotBase=0x10000000u+0x000440c8u;
+        const uint32_t offsets[3]={0x2bcu,0x20cu,0x264u};
+        const uint32_t values[3]={lastDst,lastSrc,lastBlend};
+        for (int i=0;i<3;++i) {
+            uint32_t address=0;
+            if (!rt->readBytes(gotBase+offsets[i],&address,4) ||
+                !address || !rt->writeBytes(address,&values[i],4)) {
+                rt->fail("Alpha row: globais ALPHA16 invalidas");
+                return;
+            }
+        }
+    }
+    if (!rt->writeReg(UC_ARM_REG_R4,count) ||
+        !rt->writeReg(UC_ARM_REG_R6,srcPalette+count*2u) ||
+        !rt->writeReg(UC_ARM_REG_R5,dst+count*2u)) {
+        rt->fail("Alpha row: falha ao avancar ponteiros");
+        return;
+    }
+    ++rt->nativeAlphaRows_;
+}
+
+// ALPHA16 is an original Thumb function at offset 0x8a6c. A single call
+// blends RGB565 components and writes three 32-bit temporary words in
+// the original ELF globals. Preserve those stores; the unmodified ELF on
+// disk remains the source of truth. Enabled only by an explicit test flag.
+bool ArmImportRuntime::enableNativeAlpha16(
+    uint32_t imageBase,std::string &error) {
+    const uint32_t entry=imageBase+0x8a6cu;
+    uint16_t op0=0,op1=0;
+    uint32_t literal=0;
+    if (!readBytes(entry,&op0,sizeof(op0)) ||
+        !readBytes(entry+2,&op1,sizeof(op1)) ||
+        !readBytes(imageBase+0x8aa8u,&literal,sizeof(literal)) ||
+        op0!=0xb530u || op1!=0x4b0eu || literal!=0x0003b650u) {
+        error="ALPHA16: assinatura Thumb inesperada";
+        return false;
+    }
+    const uint32_t got=imageBase+0x8a78u+literal;
+    constexpr std::array<uint32_t,3> offsets={0x2bcu,0x20cu,0x264u};
+    for (size_t i=0;i<offsets.size();++i) {
+        uint32_t addr=0,value=0;
+        if (!readBytes(got+offsets[i],&addr,sizeof(addr)) ||
+            addr==0 || !readBytes(addr,&value,sizeof(value))) {
+            error="ALPHA16: ponteiro de estado original invalido";
+            return false;
+        }
+        alphaWords_[i]=addr;
+    }
+    const uint16_t returnToLR=0x4770u; // Thumb bx lr
+    if (!writeBytes(entry,&returnToLR,sizeof(returnToLR))) {
+        error="ALPHA16: falha na substituicao de instrucao";
+        return false;
+    }
+    const uc_err e=uc_hook_add(
+        uc_,&fastAlpha16Hook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastAlpha16),this,entry,entry);
+    if (e!=UC_ERR_OK) {
+        writeBytes(entry,&op0,sizeof(op0));
+        error=std::string("ALPHA16: falha no hook: ")+uc_strerror(e);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastAlpha16(
+    uc_engine *,uint64_t,uint32_t,void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t colorA=0,colorB=0,alpha=0;
+    if (!rt->readReg(UC_ARM_REG_R0,colorA) ||
+        !rt->readReg(UC_ARM_REG_R1,colorB) ||
+        !rt->readReg(UC_ARM_REG_R2,alpha)) {
+        rt->fail("ALPHA16: registradores ARM32 indisponiveis");return;
+    }
+    constexpr uint32_t mask=0x07e0f81fu;
+    const uint32_t a=(colorA|(colorA<<16))&mask;
+    const uint32_t b=(colorB|(colorB<<16))&mask;
+    const uint32_t product=static_cast<uint32_t>(
+        static_cast<uint64_t>(a-b)*alpha);
+    int32_t signedProduct=0;
+    std::memcpy(&signedProduct,&product,sizeof(product));
+    const uint32_t mixed=
+        (b+static_cast<uint32_t>(signedProduct>>4))&mask;
+    if (!rt->writeBytes(rt->alphaWords_[0],&a,sizeof(a)) ||
+        !rt->writeBytes(rt->alphaWords_[1],&b,sizeof(b)) ||
+        !rt->writeBytes(rt->alphaWords_[2],&mixed,sizeof(mixed))) {
+        rt->fail("ALPHA16: escrita dos globais ARM32 falhou");return;
+    }
+    const uint32_t returned=(mixed|(mixed>>16))&0xffffu;
+    const uint32_t clobberedR1=mixed|(mixed>>16);
+    const uint32_t clobberedR2=0x264u;
+    const uint32_t clobberedR3=rt->alphaWords_[2];
+    if (!rt->writeReg(UC_ARM_REG_R0,returned) ||
+        !rt->writeReg(UC_ARM_REG_R1,clobberedR1) ||
+        !rt->writeReg(UC_ARM_REG_R2,clobberedR2) ||
+        !rt->writeReg(UC_ARM_REG_R3,clobberedR3)) {
+        rt->fail("ALPHA16: retorno ARM32 falhou");
+    }
+}
+
+bool ArmImportRuntime::readReg(int reg, uint32_t &value) {
+    return uc_reg_read(uc_, reg, &value) == UC_ERR_OK;
+}
+
+bool ArmImportRuntime::writeReg(int reg, uint32_t value) {
+    return uc_reg_write(uc_, reg, &value) == UC_ERR_OK;
+}
+
+bool ArmImportRuntime::readBytes(uint32_t address, void *data, size_t bytes) {
+    const uint64_t offset=static_cast<uint64_t>(address)-kHeapBase;
+    if (hasDirectHeap_ && address>=kHeapBase &&
+        offset<=kHeapSize && bytes<=kHeapSize-offset) {
+        std::memmove(data,directHeap_.data()+offset,bytes);
+        return true;
+    }
+    return uc_mem_read(uc_, address, data, bytes) == UC_ERR_OK;
+}
+
+bool ArmImportRuntime::writeBytes(
+    uint32_t address, const void *data, size_t bytes) {
+    const uint64_t offset=static_cast<uint64_t>(address)-kHeapBase;
+    if (hasDirectHeap_ && address>=kHeapBase &&
+        offset<=kHeapSize && bytes<=kHeapSize-offset) {
+        std::memmove(directHeap_.data()+offset,data,bytes);
+        return true;
+    }
+    return uc_mem_write(uc_, address, data, bytes) == UC_ERR_OK;
+}
+
+bool ArmImportRuntime::readCString(
+    uint32_t address, std::string &value) {
+    value.clear();
+    if (!address) return false;
+    for (size_t i = 0; i < 4096; ++i) {
+        char ch = 0;
+        if (!readBytes(address + static_cast<uint32_t>(i), &ch, 1)) return false;
+        if (!ch) return true;
+        value.push_back(ch);
+    }
+    return false;
+}
+
+bool ArmImportRuntime::writeCString(
+    uint32_t address, const std::string &value) {
+    return value.size() < 4096 &&
+        writeBytes(address, value.c_str(), value.size() + 1);
+}
+
+bool ArmImportRuntime::resolvePath(
+    const std::string &guest, std::string &path) {
+    static const std::string prefix =
+        "/data/data/game.destiniaeng/files/";
+    std::string relative=guest;
+    if (relative.compare(0,prefix.size(),prefix)==0)
+        relative=relative.substr(prefix.size());
+    else if (!relative.empty() && relative[0]=='/')
+        return false;
+
+    if (relative.empty() || relative.find('\\')!=std::string::npos)
+        return false;
+
+    const std::filesystem::path sub(relative);
+    if (sub.is_absolute()) return false;
+    for (const auto &piece:sub) {
+        if (piece=="." || piece==".." || piece.empty()) return false;
+    }
+    const char *home=std::getenv("HOME");
+    if (!home || !*home) return false;
+    const auto sandbox=std::filesystem::path(home)/"Documents"/"Destinia";
+    std::error_code ec;
+    std::filesystem::create_directories(sandbox,ec);
+    if (ec) return false;
+    path=(sandbox/sub).string();
+    return true;
+}
+
+#if DESTINIA_NATIVE_SAFE_SAVE
+// O gerenciador usa a mesma pasta que resolvePath: Documents/Destinia.
+// Configura na primeira vez que um save e acessado, nao na inicializacao.
+void ArmImportRuntime::ensureSafeSaveConfigured() {
+    if (safeSaveConfigured_) return;
+    safeSaveConfigured_=true;
+    const char *home=std::getenv("HOME");
+    if (!home || !*home) return;
+    safeSave_.configure(
+        std::filesystem::path(home)/"Documents"/"Destinia");
+}
+
+std::string ArmImportRuntime::safeSaveStatus() const {
+    return safeSave_.statusText();
+}
+
+bool ArmImportRuntime::safeSaveTakePendingEvent(std::string &event) {
+    return safeSave_.takePendingEvent(event);
+}
+#else
+std::string ArmImportRuntime::safeSaveStatus() const {
+    return "Save seguro: desligado na compilacao.";
+}
+
+bool ArmImportRuntime::safeSaveTakePendingEvent(std::string &) {
+    return false;
+}
+#endif
+
+void ArmImportRuntime::fail(const std::string &reason) {
+    if (lastError_.empty()) lastError_ = reason;
+    uc_emu_stop(uc_);
+}
+
+bool ArmImportRuntime::install(std::string &error) {
+#if defined(DESTINIA_NATIVE_HEAP)
+    const bool useDirectHeap=true;
+#else
+    const bool useDirectHeap=std::getenv("DESTINIA_DIRECT_HEAP")!=nullptr;
+#endif
+    uc_err mapped=UC_ERR_OK;
+    if (useDirectHeap) {
+        try {
+            directHeap_.resize(kHeapSize,0);
+        } catch (const std::bad_alloc &) {
+            error="Sem memoria para mapear heap ARM32 diretamente";
+            return false;
+        }
+        mapped=uc_mem_map_ptr(
+            uc_,kHeapBase,kHeapSize,UC_PROT_ALL,directHeap_.data());
+        if (mapped==UC_ERR_OK) {
+            hasDirectHeap_=true;
+        } else if (std::getenv("DESTINIA_DIRECT_HEAP")==nullptr) {
+            // Production safety: retain the original mapped heap if this
+            // iOS runtime cannot borrow host pages. Explicit CI tests fail.
+            directHeap_.clear();
+            mapped=uc_mem_map(uc_,kHeapBase,kHeapSize,UC_PROT_ALL);
+        }
+    } else {
+        mapped=uc_mem_map(uc_,kHeapBase,kHeapSize,UC_PROT_ALL);
+    }
+    if (mapped != UC_ERR_OK) {
+        error = std::string("Heap ARM32: ") + uc_strerror(mapped);
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &hook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onCode), this,
+        0x20000000, 0x20000fff);
+    if (hooked != UC_ERR_OK) {
+        error = std::string("Hook ARM32: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onCode(
+    uc_engine *, uint64_t address, uint32_t, void *user) {
+    static_cast<ArmImportRuntime *>(user)->dispatch(
+        static_cast<uint32_t>(address));
+}
+
+void ArmImportRuntime::dispatch(uint32_t address) {
+    const auto it = reverse_.find(address);
+    if (it == reverse_.end()) {
+        fail("Endereco de stub desconhecido");
+        return;
+    }
+    const std::string &name = it->second;
+    uint32_t a=0,b=0,c=0,d=0;
+    if (!readReg(UC_ARM_REG_R0,a) || !readReg(UC_ARM_REG_R1,b) ||
+        !readReg(UC_ARM_REG_R2,c) || !readReg(UC_ARM_REG_R3,d)) {
+        fail("Falha ao ler registradores ARM32");
+        return;
+    }
+    uint32_t result = 0;
+    bool setR0 = true;
+    auto bytes = [this](uint32_t address, uint32_t size,
+                        std::vector<uint8_t> &out) {
+        if (size > kMaxTransfer) return false;
+        out.resize(size);
+        return !size || readBytes(address, out.data(), size);
+    };
+    auto divSigned = [this](uint32_t dividend, uint32_t divisor,
+                            uint32_t &quotient, uint32_t &remainder) {
+        const int32_t x = static_cast<int32_t>(dividend);
+        const int32_t y = static_cast<int32_t>(divisor);
+        if (!y) { fail("Divisao ARM32 por zero"); return false; }
+        const int64_t q = static_cast<int64_t>(x) / y;
+        const int64_t r = static_cast<int64_t>(x) % y;
+        quotient = static_cast<uint32_t>(q);
+        remainder = static_cast<uint32_t>(r);
+        return true;
+    };
+
+    if (name == "__aeabi_idiv" || name == "__aeabi_idivmod") {
+        uint32_t rem=0;
+        if (!divSigned(a,b,result,rem)) return;
+        if (name == "__aeabi_idivmod" && !writeReg(UC_ARM_REG_R1,rem)) {
+            fail("R1 indisponivel"); return;
+        }
+    } else if (name == "__aeabi_uidiv" ||
+               name == "__aeabi_uidivmod") {
+        if (!b) { fail("Divisao ARM32 por zero"); return; }
+        result = a / b;
+        if (name == "__aeabi_uidivmod" &&
+            !writeReg(UC_ARM_REG_R1,a%b)) {
+            fail("R1 indisponivel"); return;
+        }
+    } else if (name == "__aeabi_lmul") {
+        const uint64_t x=(uint64_t(b)<<32)|a;
+        const uint64_t y=(uint64_t(d)<<32)|c;
+        const uint64_t product=x*y;
+        result=static_cast<uint32_t>(product);
+        if (!writeReg(UC_ARM_REG_R1,static_cast<uint32_t>(product>>32))) {
+            fail("R1 indisponivel"); return;
+        }
+    } else if (name == "__aeabi_ldivmod") {
+        const int64_t x=static_cast<int64_t>((uint64_t(b)<<32)|a);
+        const int64_t y=static_cast<int64_t>((uint64_t(d)<<32)|c);
+        if (!y) { fail("Divisao longa ARM32 por zero"); return; }
+        const __int128 quotient=static_cast<__int128>(x)/y;
+        const __int128 remainder=static_cast<__int128>(x)%y;
+        const uint64_t q=static_cast<uint64_t>(quotient);
+        const uint64_t r=static_cast<uint64_t>(remainder);
+        result=static_cast<uint32_t>(q);
+        if (!writeReg(UC_ARM_REG_R1,static_cast<uint32_t>(q>>32)) ||
+            !writeReg(UC_ARM_REG_R2,static_cast<uint32_t>(r)) ||
+            !writeReg(UC_ARM_REG_R3,static_cast<uint32_t>(r>>32))) {
+            fail("Registradores de divisao longa indisponiveis"); return;
+        }
+    } else if (name == "memcpy" || name == "memset") {
+        if (c > kMaxTransfer) { fail("Copia de memoria excede limite"); return; }
+        std::vector<uint8_t> buffer;
+        if (name == "memcpy") {
+            if (!bytes(b,c,buffer)) { fail("Origem memcpy invalida"); return; }
+        } else {
+            buffer.assign(c,static_cast<uint8_t>(b));
+        }
+        if (c && !writeBytes(a,buffer.data(),c)) {
+            fail("Destino de memoria invalido"); return;
+        }
+        result=a;
+    } else if (name == "strlen" || name == "strcpy" ||
+               name == "strncmp" || name == "strstr") {
+        std::string left,right;
+        if (!readCString(a,left)) { fail(name+": string ARM invalida"); return; }
+        if (name == "strlen") {
+            result=static_cast<uint32_t>(left.size());
+        } else if (name == "strcpy") {
+            if (!readCString(b,right) || !writeCString(a,right)) {
+                fail("strcpy invalido"); return;
+            }
+            result=a;
+        } else {
+            if (!readCString(b,right)) { fail(name+": string ARM invalida"); return; }
+            if (name == "strncmp") {
+                const int cmp=std::strncmp(left.c_str(),right.c_str(),c);
+                result=static_cast<uint32_t>(cmp);
+            } else {
+                const size_t pos=left.find(right);
+                result=pos==std::string::npos ? 0 :
+                    a+static_cast<uint32_t>(pos);
+            }
+        }
+    } else if (name == "sprintf") {
+        std::string format, output;
+        if (!readCString(b,format)) {
+            fail("sprintf: formato ARM invalido"); return;
+        }
+        uint32_t argument=2;
+        auto nextArgument = [&](uint32_t &value) {
+            if (argument==2) value=c;
+            else if (argument==3) value=d;
+            else {
+                uint32_t sp=0;
+                if (!readReg(UC_ARM_REG_SP,sp) ||
+                    !readBytes(sp+4*(argument-4),&value,4))
+                    return false;
+            }
+            ++argument;
+            return true;
+        };
+        for (size_t i=0;i<format.size();++i) {
+            if (format[i]!='%') { output.push_back(format[i]); continue; }
+            ++i;
+            if (i==format.size()) {
+                fail("sprintf: formato incompleto"); return;
+            }
+            if (format[i]=='%') { output.push_back('%'); continue; }
+            std::string flags;
+            while (i<format.size() &&
+                   std::strchr("-+ #0",format[i])) flags.push_back(format[i++]);
+            int width=-1, precision=-1;
+            if (i<format.size() && format[i]=='*') {
+                uint32_t v=0;
+                if (!nextArgument(v)) {
+                    fail("sprintf: argumento width invalido"); return;
+                }
+                width=static_cast<int32_t>(v);
+                ++i;
+                if (width<0) {
+                    flags.push_back('-');
+                    if (width==INT_MIN) { fail("sprintf: width invalido"); return; }
+                    width=-width;
+                }
+            } else {
+                while (i<format.size() &&
+                       std::isdigit(static_cast<unsigned char>(format[i]))) {
+                    if (width<0) width=0;
+                    width=width*10+(format[i++]-'0');
+                    if (width>1024) { fail("sprintf: width excessivo"); return; }
+                }
+            }
+            if (i<format.size() && format[i]=='.') {
+                ++i; precision=0;
+                if (i<format.size() && format[i]=='*') {
+                    uint32_t v=0;
+                    if (!nextArgument(v)) {
+                        fail("sprintf: argumento precision invalido"); return;
+                    }
+                    precision=static_cast<int32_t>(v);
+                    ++i;
+                } else {
+                    while (i<format.size() &&
+                           std::isdigit(static_cast<unsigned char>(format[i]))) {
+                        precision=precision*10+(format[i++]-'0');
+                        if (precision>1024) {
+                            fail("sprintf: precision excessiva"); return;
+                        }
+                    }
+                }
+                if (precision<0) precision=-1;
+            }
+            while (i<format.size() &&
+                   std::strchr("hlLzjt",format[i])) ++i;
+            if (i==format.size() || width>1024 || precision>1024) {
+                fail("sprintf: especificador invalido"); return;
+            }
+            const char conv=format[i];
+            std::string spec="%"+flags;
+            if (width>=0) spec+=std::to_string(width);
+            if (precision>=0) spec+="."+std::to_string(precision);
+            char buffer[2048]={};
+            int written=0;
+            uint32_t val=0;
+            if (!nextArgument(val)) {
+                fail("sprintf: argumento invalido"); return;
+            }
+            if (conv=='d' || conv=='i') {
+                written=std::snprintf(buffer,sizeof(buffer),
+                    (spec+"d").c_str(),static_cast<int32_t>(val));
+            } else if (std::strchr("uxXo",conv)) {
+                written=std::snprintf(buffer,sizeof(buffer),
+                    (spec+conv).c_str(),val);
+            } else if (conv=='c') {
+                written=std::snprintf(buffer,sizeof(buffer),
+                    (spec+"c").c_str(),static_cast<int>(val));
+            } else if (conv=='s') {
+                std::string guest;
+                if (val && !readCString(val,guest)) {
+                    fail("sprintf: parametro string invalido"); return;
+                }
+                written=std::snprintf(buffer,sizeof(buffer),
+                    (spec+"s").c_str(),val ? guest.c_str() : "(null)");
+            } else if (conv=='p') {
+                written=std::snprintf(buffer,sizeof(buffer),
+                    "0x%x",val);
+            } else {
+                fail(std::string("sprintf: conversao nao suportada %")+conv);
+                return;
+            }
+            if (written<0 || static_cast<size_t>(written)>=sizeof(buffer)) {
+                fail("sprintf: formatacao excedeu limite"); return;
+            }
+            output.append(buffer,static_cast<size_t>(written));
+            if (output.size()>4095) {
+                fail("sprintf: texto excede 4095 bytes"); return;
+            }
+        }
+        if (!writeCString(a,output)) {
+            fail("sprintf: destino ARM invalido"); return;
+        }
+        result=static_cast<uint32_t>(output.size());
+    } else if (name == "malloc") {
+        const uint32_t size=(std::max(a,1u)+15u)&~15u;
+        if (size>kHeapSize || heapNext_>kHeapBase+kHeapSize-size) {
+            result=0;
+        } else {
+            result=heapNext_;
+            heapNext_+=size;
+        }
+    } else if (name == "free") {
+        setR0=false; // free nao retorna valor; alocador linear temporario
+    } else if (name == "clock") {
+        static const auto start=std::chrono::steady_clock::now();
+        const auto micros=std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-start).count();
+        result=static_cast<uint32_t>(micros);
+    } else if (name == "fopen") {
+        std::string guest, mode, path;
+        if (!readCString(a,guest) || !readCString(b,mode)) {
+            fail("fopen: argumentos invalidos"); return;
+        }
+        static const char *const allowed[] = {
+            "rb", "wb", "ab", "r+b", "w+b", "a+b",
+            "r", "w", "a", "rb+", "wb+", "ab+"
+        };
+        bool safeMode=false;
+        for (const auto *candidate : allowed)
+            if (mode==candidate) safeMode=true;
+        if (!safeMode || !resolvePath(guest,path)) {
+            result=0;
+        } else {
+            // Save seguro (Fase 3): escrita de save vai para um
+            // temporario (o vivo so muda no fclose); leitura valida
+            // o save antes e restaura o backup se estiver estragado.
+            // Arquivo que nao e save segue direto como antes.
+            std::string openPath=path;
+#if DESTINIA_NATIVE_SAFE_SAVE
+            const bool writing=
+                mode.find_first_of("wa+")!=std::string::npos;
+            ensureSafeSaveConfigured();
+            if (safeSave_.isManaged(
+                    std::filesystem::path(path).filename().string())) {
+                if (writing) {
+                    std::string hostPath;
+                    if (safeSave_.beginWrite(path,mode,hostPath)) {
+                        openPath=hostPath;
+                    }
+                } else {
+                    safeSave_.prepareRead(path);
+                }
+            }
+#endif
+            FILE *file=std::fopen(openPath.c_str(),mode.c_str());
+            if (!file) result=0;
+            else {
+                result=nextFile_;
+                nextFile_+=16;
+                files_[result]=file;
+#if DESTINIA_NATIVE_SAFE_SAVE
+                if (openPath!=path) safeSaveFiles_[file]=path;
+#endif
+            }
+        }
+    } else if (name == "fclose") {
+        auto it=files_.find(a);
+        result=static_cast<uint32_t>(-1);
+        if (it!=files_.end()) {
+#if DESTINIA_NATIVE_SAFE_SAVE
+            auto managed=safeSaveFiles_.find(it->second);
+            if (managed!=safeSaveFiles_.end()) {
+                // finishWrite fecha o FILE*, publica por rename
+                // atomico e atualiza o registro de integridade.
+                const bool ok=safeSave_.finishWrite(
+                    it->second,managed->second);
+                safeSaveFiles_.erase(managed);
+                result=ok ? 0 : static_cast<uint32_t>(-1);
+            } else {
+                result=static_cast<uint32_t>(std::fclose(it->second));
+            }
+#else
+            result=static_cast<uint32_t>(std::fclose(it->second));
+#endif
+            files_.erase(it);
+        }
+    } else if (name == "fread" || name == "fwrite") {
+        auto it=files_.find(d);
+        const uint64_t length=uint64_t(b)*c;
+        if (length>kMaxTransfer) {
+            fail(name+": transferencia excede limite"); return;
+        }
+        if (!b || !c || it==files_.end()) {
+            result=0;
+        } else {
+            std::vector<uint8_t> buffer(static_cast<size_t>(length));
+            if (name=="fwrite") {
+                if (!readBytes(a,buffer.data(),buffer.size())) {
+                    fail("fwrite: origem ARM invalida"); return;
+                }
+                result=static_cast<uint32_t>(
+                    std::fwrite(buffer.data(),b,c,it->second));
+            } else {
+                result=static_cast<uint32_t>(
+                    std::fread(buffer.data(),b,c,it->second));
+                if (result && !writeBytes(a,buffer.data(),size_t(result)*b)) {
+                    fail("fread: destino ARM invalido"); return;
+                }
+            }
+        }
+    } else if (name == "fseek") {
+        auto it=files_.find(a);
+        result=it==files_.end() ? static_cast<uint32_t>(-1) :
+            static_cast<uint32_t>(std::fseek(
+                it->second,static_cast<int32_t>(b),static_cast<int>(c)));
+    } else if (name == "ftell") {
+        auto it=files_.find(a);
+        result=it==files_.end() ? static_cast<uint32_t>(-1) :
+            static_cast<uint32_t>(std::ftell(it->second));
+    } else if (name == "remove") {
+        std::string guest,path;
+        if (!readCString(a,guest)) {
+            fail("remove: string ARM invalida"); return;
+        }
+        if (!resolvePath(guest,path)) {
+            result=static_cast<uint32_t>(-1);
+        } else {
+#if DESTINIA_NATIVE_SAFE_SAVE
+            ensureSafeSaveConfigured();
+            if (safeSave_.isManaged(
+                    std::filesystem::path(path).filename().string())) {
+                // Guarda backup antes de apagar.
+                safeSave_.prepareRemove(path);
+            }
+#endif
+            result=static_cast<uint32_t>(std::remove(path.c_str()));
+        }
+    } else if (name == "__android_log_print") {
+        result=0; // logging nativo sera integrado depois
+    } else if (name == "__stack_chk_fail") {
+        fail("Stack canary ARM32 violado"); return;
+    } else {
+        fail("Import ARM32 ainda nao implementado: "+name);
+        return;
+    }
+
+    if (setR0 && !writeReg(UC_ARM_REG_R0,result))
+        fail("Falha ao gravar R0");
+}
+
+bool ArmImportRuntime::invoke(
+    const char *name, uint32_t a0, uint32_t a1,
+    uint32_t a2, uint32_t a3, uint32_t &result,
+    std::string &error) {
+    auto it=names_.find(name);
+    if (it==names_.end()) { error=std::string("Import ausente: ")+name; return false; }
+    lastError_.clear();
+    if (!writeReg(UC_ARM_REG_R0,a0) || !writeReg(UC_ARM_REG_R1,a1) ||
+        !writeReg(UC_ARM_REG_R2,a2) || !writeReg(UC_ARM_REG_R3,a3) ||
+        !writeReg(UC_ARM_REG_LR,kReturn)) {
+        error="Nao foi possivel inicializar registradores";
+        return false;
+    }
+    const uc_err e=uc_emu_start(uc_,it->second,kReturn,0,8);
+    if (!lastError_.empty()) { error=lastError_; return false; }
+    if (e!=UC_ERR_OK) {
+        error=std::string("Emulacao de ")+name+": "+uc_strerror(e);
+        return false;
+    }
+    if (!readReg(UC_ARM_REG_R0,result)) {
+        error="Nao foi possivel ler retorno ARM32";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::runOriginalExport(
+    uint32_t address, uint32_t &result, std::string &error) {
+    if (!address) {
+        error="Endereco de exportacao ARM32 invalido";
+        return false;
+    }
+    const uint32_t stackBase=0x7f000000;
+    const uint32_t stackSize=0x20000;
+    const uc_err mapped=uc_mem_map(
+        uc_,stackBase,stackSize,UC_PROT_ALL);
+    if (mapped!=UC_ERR_OK) {
+        error=std::string("Pilha ARM32: ")+uc_strerror(mapped);
+        return false;
+    }
+    lastError_.clear();
+    if (!writeReg(UC_ARM_REG_R0,0) ||
+        !writeReg(UC_ARM_REG_R1,0) ||
+        !writeReg(UC_ARM_REG_R2,0) ||
+        !writeReg(UC_ARM_REG_R3,0) ||
+        !writeReg(UC_ARM_REG_SP,stackBase+stackSize-16) ||
+        !writeReg(UC_ARM_REG_LR,kReturn)) {
+        error="Nao inicializou os registradores do jogo";
+        return false;
+    }
+    const uc_err e=uc_emu_start(uc_,address,kReturn,0,20000);
+    if (!lastError_.empty()) { error=lastError_; return false; }
+    if (e!=UC_ERR_OK) {
+        error=std::string("Codigo Destinia: ")+uc_strerror(e);
+        return false;
+    }
+    uint32_t pc=0;
+    if (!readReg(UC_ARM_REG_PC,pc) || pc!=kReturn) {
+        error="Funcao original nao retornou dentro do limite";
+        return false;
+    }
+    if (!readReg(UC_ARM_REG_R0,result)) {
+        error="Nao leu retorno do codigo original";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::readAssetName(
+    uint32_t handle, std::string &name) {
+    const auto it=arrays_.find(handle);
+    if (it==arrays_.end()) return false;
+    name.assign(it->second.begin(),it->second.end());
+    if (name.empty() || name.find('\\')!=std::string::npos)
+        return false;
+    const std::filesystem::path sub(name);
+    if (sub.is_absolute()) return false;
+    for (const auto &part:sub) {
+        if (part=="." || part==".." || part.empty()) return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::installJni(std::string &error) {
+    constexpr uint32_t jniBase=0x21000000;
+    constexpr uint32_t vmBase=0x21001000;
+    constexpr uint32_t envObject=0x40000000;
+    constexpr uint32_t envTable=0x40000100;
+    constexpr uint32_t vmObject=0x40001000;
+    constexpr uint32_t vmTable=0x40001100;
+    uc_err e=uc_mem_map(uc_,jniBase,0x2000,UC_PROT_ALL);
+    if (e==UC_ERR_OK) e=uc_mem_map(
+        uc_,envObject,0x10000,UC_PROT_ALL);
+    if (e!=UC_ERR_OK) {
+        error=std::string("Mapa JNI: ")+uc_strerror(e);
+        return false;
+    }
+    const uint32_t bxlr=0xe12fff1e;
+    std::vector<uint32_t> jniFunctions(235);
+    for (unsigned i=0;i<jniFunctions.size();++i) {
+        jniFunctions[i]=jniBase+4*i;
+        if (!writeBytes(jniFunctions[i],&bxlr,sizeof(bxlr))) {
+            error="Falha na tabela de stubs JNI"; return false;
+        }
+    }
+    std::vector<uint32_t> vmFunctions(8);
+    for (unsigned i=0;i<vmFunctions.size();++i) {
+        vmFunctions[i]=vmBase+4*i;
+        if (!writeBytes(vmFunctions[i],&bxlr,sizeof(bxlr))) {
+            error="Falha na tabela JavaVM"; return false;
+        }
+    }
+    if (!writeBytes(envObject,&envTable,4) ||
+        !writeBytes(envTable,jniFunctions.data(),jniFunctions.size()*4) ||
+        !writeBytes(vmObject,&vmTable,4) ||
+        !writeBytes(vmTable,vmFunctions.data(),vmFunctions.size()*4)) {
+        error="Falha nos ponteiros JNI/JavaVM"; return false;
+    }
+    e=uc_hook_add(uc_,&jniHook_,UC_HOOK_CODE,
+                  reinterpret_cast<void *>(onJniCode),this,
+                  jniBase,vmBase+0x100);
+    if (e!=UC_ERR_OK) {
+        error=std::string("Hook JNI: ")+uc_strerror(e);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onJniCode(
+    uc_engine *,uint64_t address,uint32_t,void *user) {
+    static_cast<ArmImportRuntime *>(user)->dispatchJni(
+        static_cast<uint32_t>(address));
+}
+
+void ArmImportRuntime::dispatchJni(uint32_t address) {
+    const uint32_t jniBase=0x21000000;
+    const uint32_t vmBase=0x21001000;
+    const bool vm=address>=vmBase;
+    const uint32_t index=(address-(vm ? vmBase : jniBase))/4;
+    uint32_t a=0,b=0,c=0,d=0;
+    if (!readReg(UC_ARM_REG_R0,a) || !readReg(UC_ARM_REG_R1,b) ||
+        !readReg(UC_ARM_REG_R2,c) || !readReg(UC_ARM_REG_R3,d)) {
+        fail("JNI: registradores indisponiveis"); return;
+    }
+    uint32_t result=0;
+    bool writeResult=true;
+
+    if (vm) {
+        if (index==6 || index==4) {
+            const uint32_t envObject=0x40000000;
+            if (!writeBytes(b,&envObject,4)) {
+                fail("JavaVM: ponteiro GetEnv invalido"); return;
+            }
+        } else {
+            fail("JavaVM sem implementacao: "+std::to_string(index));
+            return;
+        }
+    } else if (index==6) { // FindClass
+        std::string name;
+        if (!readCString(b,name)) {
+            fail("JNI FindClass: nome invalido"); return;
+        }
+        result=nextClass_++;
+    } else if (index==21) { // NewGlobalRef
+        result=b ? b : 1;
+    } else if (index==113) { // GetStaticMethodID
+        std::string method;
+        if (!readCString(c,method)) {
+            fail("JNI GetStaticMethodID: nome invalido"); return;
+        }
+        const std::map<std::string,uint32_t> known = {
+            {"playVib",1},{"gotoURL",2},{"getAssetResSize",3},
+            {"getAssetRes",4},{"playSound",5},{"setSoundVolume",6},
+            {"close",7},{"buyCash",8},{"logEvent",9}
+        };
+        const auto found=known.find(method);
+        result=found==known.end() ? 0 : found->second;
+    } else if (index==171) { // GetArrayLength
+        const auto it=arrays_.find(b);
+        result=it==arrays_.end() ? 0 :
+            static_cast<uint32_t>(it->second.size());
+    } else if (index==176) { // NewByteArray
+        if (b>kMaxTransfer) {
+            fail("JNI NewByteArray excedeu memoria"); return;
+        }
+        result=nextArray_++;
+        arrays_[result].assign(b,0);
+    } else if (index==184) { // GetByteArrayElements
+        const auto it=arrays_.find(b);
+        if (it==arrays_.end()) result=0;
+        else {
+            const uint32_t size=static_cast<uint32_t>(it->second.size());
+            const uint32_t aligned=(std::max(size,1u)+15u)&~15u;
+            // JNI_RELEASE libera a copia ARM32 para reuso: anteriormente,
+            // cada quadro alocava outra area e esgotava os 64 MiB.
+            auto reusable=reusableJniBuffers_.lower_bound(aligned);
+            bool recycled=reusable!=reusableJniBuffers_.end();
+            uint32_t capacity=aligned;
+            if (recycled) {
+                capacity=reusable->first;
+                result=reusable->second;
+                reusableJniBuffers_.erase(reusable);
+            } else {
+                if (aligned>kHeapSize ||
+                    heapNext_>kHeapBase+kHeapSize-aligned) {
+                    fail("JNI sem heap para GetByteArrayElements"); return;
+                }
+                result=heapNext_;
+                heapNext_+=aligned;
+            }
+            if (size && !writeBytes(result,it->second.data(),size)) {
+                fail("JNI falhou ao copiar byteArray"); return;
+            }
+            if (c) {
+                const uint32_t copied=1;
+                if (!writeBytes(c,&copied,4)) {
+                    fail("JNI isCopy invalido"); return;
+                }
+            }
+            arrayPointers_[result]=b;
+            arrayBufferCapacities_[result]=capacity;
+        }
+    } else if (index==192) { // ReleaseByteArrayElements
+        const auto ptr=arrayPointers_.find(c);
+        const auto it=arrays_.find(b);
+        if (ptr==arrayPointers_.end() || ptr->second!=b ||
+            it==arrays_.end() || (d!=0 && d!=1 && d!=2)) {
+            fail("JNI ReleaseByteArrayElements invalido"); return;
+        }
+        // JNI_ABORT=2 descarta as alteracoes. JNI_COMMIT=1 copia,
+        // mas o ponteiro continua valido ate o release final.
+        if (d!=2 && !it->second.empty() &&
+            !readBytes(c,it->second.data(),it->second.size())) {
+            fail("JNI ReleaseByteArrayElements: copia invalida"); return;
+        }
+        if (d!=1) {
+            const auto capacity=arrayBufferCapacities_.find(c);
+            if (capacity==arrayBufferCapacities_.end()) {
+                fail("JNI ReleaseByteArrayElements: capacidade ausente");
+                return;
+            }
+            reusableJniBuffers_.emplace(capacity->second,c);
+            arrayBufferCapacities_.erase(capacity);
+            arrayPointers_.erase(ptr);
+        }
+        writeResult=false;
+    } else if (index==200 || index==208) { // Get/SetByteArrayRegion
+        const auto it=arrays_.find(b);
+        uint32_t sp=0, guestBuffer=0;
+        if (!readReg(UC_ARM_REG_SP,sp) ||
+            !readBytes(sp,&guestBuffer,4)) {
+            fail("JNI ByteArrayRegion: argumento na pilha invalido");
+            return;
+        }
+        if (it==arrays_.end() || uint64_t(c)+d>it->second.size()) {
+            fail("JNI ByteArrayRegion: limites invalidos"); return;
+        }
+        if (d) {
+            uint8_t *data=it->second.data()+c;
+            const bool copied=index==200 ?
+                writeBytes(guestBuffer,data,d) :
+                readBytes(guestBuffer,data,d);
+            if (!copied) {
+                fail("JNI ByteArrayRegion: ponteiro ARM invalido");
+                return;
+            }
+        }
+        writeResult=false;
+    } else if (index==219) { // GetJavaVM
+        const uint32_t vmObject=0x40001000;
+        if (!writeBytes(b,&vmObject,4)) {
+            fail("JNI GetJavaVM: endereco invalido"); return;
+        }
+    } else if (index==129 || index==114) { // Assets
+        if (c!=3 && c!=4) {
+            fail("JNI: metodo estatico nao suportado "+std::to_string(c));
+            return;
+        }
+        std::string asset;
+        if (!readAssetName(d,asset)) {
+            fail("JNI: nome do asset invalido"); return;
+        }
+        const auto source=std::filesystem::path(assetsRoot_)/asset;
+        auto getOrLoadAssetData = [&]() -> std::vector<uint8_t> {
+            auto it = translatedAssetCache_.find(asset);
+            if (it != translatedAssetCache_.end()) {
+                return it->second;
+            }
+            std::ifstream stream(source, std::ios::binary | std::ios::ate);
+            if (!stream) return {};
+            const auto length = stream.tellg();
+            if (length < 0 || length > static_cast<std::streamoff>(kMaxTransfer)) return {};
+            std::vector<uint8_t> data(static_cast<size_t>(length));
+            stream.seekg(0);
+            if (!data.empty() && !stream.read(reinterpret_cast<char *>(data.data()), length)) {
+                return {};
+            }
+            if (portugueseTextEnabled_ && destinia::isPortugueseAsset(asset)) {
+                auto logNote = [](const std::string &) {};
+                destinia::applyPortugueseText(true, asset, data, logNote);
+            }
+            translatedAssetCache_[asset] = data;
+            return data;
+        };
+
+        if (index==129 && c==3) {
+            if (portugueseTextEnabled_ && destinia::isPortugueseAsset(asset)) {
+                const auto data = getOrLoadAssetData();
+                result = static_cast<uint32_t>(data.size());
+            } else {
+                std::error_code ec;
+                const auto n = std::filesystem::file_size(source, ec);
+                result = ec || n > UINT32_MAX ? 0 : static_cast<uint32_t>(n);
+            }
+        } else if (index==114 && c==4) {
+            std::vector<uint8_t> data = getOrLoadAssetData();
+            if (data.empty()) {
+                std::error_code ec;
+                if (std::filesystem::exists(source, ec) && std::filesystem::file_size(source, ec) == 0) {
+                    result = nextArray_++;
+                    arrays_[result] = std::move(data);
+                } else {
+                    result = 0;
+                }
+            } else {
+                result = nextArray_++;
+                arrays_[result] = std::move(data);
+            }
+        } else {
+            fail("JNI: assinatura de acesso a asset inesperada");
+            return;
+        }
+    } else if (index==141) { // CallStaticVoidMethod
+        // Fase 2: som nativo. Os outros metodos (vibracao, anuncios,
+        // compras, log) continuam ignorados como antes.
+        // Convencao JNI: R0=env, R1=clazz, R2=methodID, R3=1o argumento,
+        // resto na pilha. Igual ao host Windows (host/main.cpp, J(141)):
+        // playSound(id) com id em R3; setSoundVolume(ch, ?, level) com
+        // ch em R3 e level na pilha em SP+4.
+#if DESTINIA_NATIVE_SOUND
+        if (c==5) { // playSound
+            SoundManager::shared().playSound(static_cast<int>(d));
+        } else if (c==6) { // setSoundVolume
+            uint32_t sp=0;
+            uint32_t level=5;
+            if (readReg(UC_ARM_REG_SP,sp)) {
+                uint32_t stackLevel=0;
+                if (readBytes(sp+4,&stackLevel,4)) level=stackLevel;
+            }
+            SoundManager::shared().setVolume(
+                static_cast<int>(d),static_cast<int>(level));
+        }
+#endif
+        writeResult=false;
+    } else {
+        fail("JNI ainda nao implementado: "+std::to_string(index));
+        return;
+    }
+    if (writeResult && !writeReg(UC_ARM_REG_R0,result))
+        fail("JNI falhou ao retornar R0");
+}
+
+bool ArmImportRuntime::selfTestJniBufferReuse(std::string &error) {
+    constexpr uint32_t kJniGet=0x21000000+184u*4u;
+    constexpr uint32_t kJniRelease=0x21000000+192u*4u;
+    constexpr uint32_t kArrayBytes=400u*240u*2u;
+    const uint32_t handle=nextArray_++;
+    arrays_[handle].assign(kArrayBytes,0x5a);
+    const uint32_t heapBefore=heapNext_;
+    uint32_t firstPointer=0;
+    auto call=[&](uint32_t address,uint32_t ptr,
+                  uint32_t mode,uint32_t &result) {
+        lastError_.clear();
+        if (!writeReg(UC_ARM_REG_R0,0x40000000) ||
+            !writeReg(UC_ARM_REG_R1,handle) ||
+            !writeReg(UC_ARM_REG_R2,ptr) ||
+            !writeReg(UC_ARM_REG_R3,mode) ||
+            !writeReg(UC_ARM_REG_LR,kReturn)) {
+            error="JNI stress: registradores invalidos";
+            return false;
+        }
+        const uc_err status=uc_emu_start(uc_,address,kReturn,0,8);
+        if (!lastError_.empty()) {
+            error="JNI stress: "+lastError_;
+            return false;
+        }
+        if (status!=UC_ERR_OK || !readReg(UC_ARM_REG_R0,result)) {
+            error="JNI stress: execucao ARM32 falhou";
+            return false;
+        }
+        return true;
+    };
+    for (uint32_t i=0; i<450; ++i) {
+        uint32_t ptr=0,ignored=0;
+        if (!call(kJniGet,0,0,ptr) || !ptr) {
+            if (error.empty()) error="JNI stress: GetByteArrayElements nulo";
+            return false;
+        }
+        if (i==0) firstPointer=ptr;
+        else if (ptr!=firstPointer) {
+            error="JNI stress: buffer nao foi reutilizado";
+            return false;
+        }
+        if (i==0) {
+            const uint8_t updated=0xa7;
+            if (!writeBytes(ptr,&updated,1)) {
+                error="JNI stress: nao foi possivel alterar buffer";
+                return false;
+            }
+        }
+        if (!call(kJniRelease,ptr,0,ignored)) return false;
+        if (i==0 && arrays_[handle][0]!=0xa7) {
+            error="JNI stress: release nao copiou para o array";
+            return false;
+        }
+    }
+    const uint32_t allocated=heapNext_-heapBefore;
+    arrays_.erase(handle);
+    if (allocated>kArrayBytes+16) {
+        error="JNI stress: consumo crescente de heap ("+
+            std::to_string(allocated)+")";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::runGameTouch(
+    uint32_t address,uint32_t x,uint32_t y,uint32_t type,
+    std::string &error) {
+    if (!address || assetsRoot_.empty()) {
+        error="jniTouch: jogo ainda nao inicializado";
+        return false;
+    }
+    constexpr uint32_t stack=0x7f01ffc0;
+    lastError_.clear();
+    if (!writeBytes(stack,&type,sizeof(type)) ||
+        !writeReg(UC_ARM_REG_R0,0x40000000) ||
+        !writeReg(UC_ARM_REG_R1,0x10) ||
+        !writeReg(UC_ARM_REG_R2,x) ||
+        !writeReg(UC_ARM_REG_R3,y) ||
+        !writeReg(UC_ARM_REG_SP,stack) ||
+        !writeReg(UC_ARM_REG_LR,kReturn)) {
+        error="jniTouch: nao configurou argumentos ARM32";
+        return false;
+    }
+    const uc_err e=uc_emu_start(
+        uc_,address,kReturn,5000000,200000000);
+    if (!lastError_.empty()) {
+        error="jniTouch: "+lastError_;
+        return false;
+    }
+    if (e!=UC_ERR_OK) {
+        error=std::string("jniTouch Unicorn: ")+uc_strerror(e);
+        return false;
+    }
+    uint32_t pc=0;
+    if (!readReg(UC_ARM_REG_PC,pc) || pc!=kReturn) {
+        error="jniTouch nao retornou dentro do limite";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::runGameFrame(
+    uint32_t address,uint32_t frameNumber,
+    std::vector<uint8_t> &frameBuffer,uint32_t &nextMs,
+    std::string &error) {
+    constexpr size_t kFrameBytes=400*240*2;
+    if (!address || assetsRoot_.empty()) {
+        error="jniRun: jogo ainda nao inicializado"; return false;
+    }
+    if (!screenArray_) {
+        screenArray_=nextArray_++;
+        arrays_[screenArray_].assign(kFrameBytes,0);
+    }
+    lastError_.clear();
+    if (!writeReg(UC_ARM_REG_R0,0x40000000) ||
+        !writeReg(UC_ARM_REG_R1,0x10) ||
+        !writeReg(UC_ARM_REG_R2,screenArray_) ||
+        !writeReg(UC_ARM_REG_R3,frameNumber) ||
+        !writeReg(UC_ARM_REG_SP,0x7f01ffc0) ||
+        !writeReg(UC_ARM_REG_LR,kReturn)) {
+        error="jniRun: nao inicializou registradores ARM32";
+        return false;
+    }
+    uint32_t profileTarget=48;
+    if (const char *target=std::getenv("DESTINIA_PROFILE_FRAME")) {
+        const long parsed=std::strtol(target,nullptr,10);
+        if (parsed>=0 && parsed<=420)
+            profileTarget=static_cast<uint32_t>(parsed);
+    }
+    const bool profileFrame = profileNextFrame_ ||
+        (frameNumber==profileTarget &&
+         std::getenv("DESTINIA_PROFILE_BLOCKS")!=nullptr);
+    profileNextFrame_=false;
+    if (profileFrame) {
+        profileBlocks_.clear();
+        const uc_err hooked=uc_hook_add(
+            uc_,&profileHook_,UC_HOOK_CODE,
+            reinterpret_cast<void *>(onProfileBlock),this,
+            0x10000000,0x1008ffff);
+        if (hooked!=UC_ERR_OK) {
+            error=std::string("Profiler ARM32: ")+uc_strerror(hooked);
+            return false;
+        }
+    }
+    const uc_err e=uc_emu_start(
+        uc_,address,kReturn,60000000,2000000000);
+    if (profileHook_) {
+        uc_hook_del(uc_,profileHook_);
+        profileHook_=0;
+    }
+    if (!lastError_.empty()) {
+        error="jniRun: "+lastError_; return false;
+    }
+    if (e!=UC_ERR_OK) {
+        error=std::string("jniRun Unicorn: ")+uc_strerror(e);
+        return false;
+    }
+    uint32_t pc=0;
+    if (!readReg(UC_ARM_REG_PC,pc) || pc!=kReturn) {
+        char diagnostic[160];
+        std::snprintf(diagnostic,sizeof(diagnostic),
+            "jniRun excedeu limite de 60s ou 2B instrucoes (PC=0x%08x)",pc);
+        error=diagnostic;
+        return false;
+    }
+    if (!readReg(UC_ARM_REG_R0,nextMs)) {
+        error="jniRun: nao foi possivel ler intervalo do proximo quadro";
+        return false;
+    }
+    frameBuffer=arrays_[screenArray_];
+    if (frameBuffer.size()!=kFrameBytes) {
+        error="jniRun: framebuffer RGB565 inesperado";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::runGameInit(
+    uint32_t address,const std::string &assetsRoot,std::string &error) {
+    assetsRoot_=assetsRoot;
+    if (!std::filesystem::is_directory(assetsRoot_)) {
+        error="Diretorio de assets indisponivel: "+assetsRoot_;
+        return false;
+    }
+    if (!installJni(error)) return false;
+    const std::string devId="DESTINIA-IOS-0001";
+    const std::string model="iPhone";
+    const uint32_t hId=nextArray_++;
+    const uint32_t hModel=nextArray_++;
+    arrays_[hId].assign(devId.begin(),devId.end());
+    arrays_[hModel].assign(model.begin(),model.end());
+
+    const uint32_t stackPtr=0x7f01ffc0;
+    const uint32_t extraArgs[5] = {
+        hModel,static_cast<uint32_t>(model.size()),400,240,0
+    };
+    if (!writeBytes(stackPtr,extraArgs,sizeof(extraArgs)) ||
+        !writeReg(UC_ARM_REG_R0,0x40000000) ||
+        !writeReg(UC_ARM_REG_R1,0x10) ||
+        !writeReg(UC_ARM_REG_R2,hId) ||
+        !writeReg(UC_ARM_REG_R3,static_cast<uint32_t>(devId.size())) ||
+        !writeReg(UC_ARM_REG_SP,stackPtr) ||
+        !writeReg(UC_ARM_REG_LR,kReturn)) {
+        error="Falha ao configurar argumentos do initGame"; return false;
+    }
+    lastError_.clear();
+    const uc_err e=uc_emu_start(uc_,address,kReturn,0,30000000);
+    if (!lastError_.empty()) { error=lastError_; return false; }
+    if (e!=UC_ERR_OK) {
+        error=std::string("initGame ARM32: ")+uc_strerror(e);
+        return false;
+    }
+    uint32_t pc=0;
+    if (!readReg(UC_ARM_REG_PC,pc) || pc!=kReturn) {
+        char diagnostic[160];
+        std::snprintf(diagnostic,sizeof(diagnostic),
+            "initGame excedeu 30000000 instrucoes (PC=0x%08x)",pc);
+        error=diagnostic;
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::selfTest(std::string &error) {
+    const char hello[]="Destinia";
+    const char needle[]="tin";
+    if (!writeBytes(kTestBase,hello,sizeof(hello)) ||
+        !writeBytes(kTestBase+64,needle,sizeof(needle))) {
+        error="Nao foi possivel preparar strings do teste";
+        return false;
+    }
+    uint32_t result=0, r1=0;
+    auto call=[&](const char *name,uint32_t a,uint32_t b,
+                  uint32_t c,uint32_t d,uint32_t expected) {
+        if (!invoke(name,a,b,c,d,result,error)) return false;
+        if (result != expected) {
+            error=std::string("Retorno incorreto: ")+name;
+            return false;
+        }
+        return true;
+    };
+    if (!call("strlen",kTestBase,0,0,0,8) ||
+        !call("strstr",kTestBase,kTestBase+64,0,0,kTestBase+3) ||
+        !call("__aeabi_uidiv",42,5,0,0,8) ||
+        !call("__aeabi_idivmod",static_cast<uint32_t>(-43),5,0,0,
+              static_cast<uint32_t>(-8))) return false;
+    if (!readReg(UC_ARM_REG_R1,r1) ||
+        r1!=static_cast<uint32_t>(-3)) {
+        error="Resto idivmod incorreto"; return false;
+    }
+    if (!call("__aeabi_lmul",3,0,7,0,21) ||
+        !call("memset",kTestBase+128,0x41,5,0,kTestBase+128) ||
+        !call("memcpy",kTestBase+160,kTestBase,9,0,kTestBase+160) ||
+        !call("strncmp",kTestBase,kTestBase+160,8,0,0) ||
+        !call("malloc",32,0,0,0,kHeapBase)) return false;
+    char copied[9]={};
+    char filled[5]={};
+    if (!readBytes(kTestBase+160,copied,9) ||
+        std::strcmp(copied,hello)!=0 ||
+        !readBytes(kTestBase+128,filled,5) ||
+        std::memcmp(filled,"AAAAA",5)!=0) {
+        error="Memoria apos memcpy/memset incorreta";
+        return false;
+    }
+    if (!invoke("free",kHeapBase,0,0,0,result,error)) return false;
+
+    // Teste completo de arquivo ARM32, isolado no Documents/Destinia.
+    const char guestPath[]=
+        "/data/data/game.destiniaeng/files/arm32-ci-smoke.bin";
+    const char writeMode[]="wb";
+    const char readMode[]="rb";
+    const char fileData[]="ARM32-FILE";
+    if (!writeBytes(kTestBase+256,guestPath,sizeof(guestPath)) ||
+        !writeBytes(kTestBase+384,writeMode,sizeof(writeMode)) ||
+        !writeBytes(kTestBase+400,readMode,sizeof(readMode)) ||
+        !writeBytes(kTestBase+448,fileData,sizeof(fileData))) {
+        error="Falha ao preparar teste de arquivos"; return false;
+    }
+    if (!invoke("fopen",kTestBase+256,kTestBase+384,0,0,result,error))
+        return false;
+    const uint32_t writer=result;
+    if (!writer) { error="Nao abriu arquivo para escrita"; return false; }
+    if (!call("fwrite",kTestBase+448,1,sizeof(fileData),writer,
+              sizeof(fileData)) ||
+        !call("fclose",writer,0,0,0,0))
+        return false;
+    if (!invoke("fopen",kTestBase+256,kTestBase+400,0,0,result,error))
+        return false;
+    const uint32_t reader=result;
+    if (!reader) { error="Nao abriu arquivo para leitura"; return false; }
+    if (!call("fseek",reader,0,0,0,0) ||
+        !call("fread",kTestBase+512,1,sizeof(fileData),reader,
+              sizeof(fileData)) ||
+        !call("fclose",reader,0,0,0,0) ||
+        !call("remove",kTestBase+256,0,0,0,0))
+        return false;
+    const char fmt[]="Score:%04d";
+    if (!writeBytes(kTestBase+640,fmt,sizeof(fmt))) {
+        error="Falha ao preparar sprintf ARM32"; return false;
+    }
+    if (!call("sprintf",kTestBase+704,kTestBase+640,42,0,10))
+        return false;
+    const char expected[]="Score:0042";
+    char formatted[sizeof(expected)]={};
+    if (!readBytes(kTestBase+704,formatted,sizeof(formatted)) ||
+        std::memcmp(formatted,expected,sizeof(expected))!=0) {
+        error="Formatacao sprintf ARM32 incorreta"; return false;
+    }
+    char saved[sizeof(fileData)]={};
+    if (!readBytes(kTestBase+512,saved,sizeof(saved)) ||
+        std::memcmp(saved,fileData,sizeof(saved))!=0) {
+        error="Arquivo ARM32 retornou dados incorretos"; return false;
+    }
+    return true;
+}
+
+// Native acceleration for _Grp_drawScreen16 (Android ELF Thumb +0x9868)
+// Screen blend mode used during critical hits, flash effects, and overlays.
+// Directly executes row-by-row RGB565 screen blending in native C++.
+bool ArmImportRuntime::enableNativeDrawScreen16(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0x9868u;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0x99d8u, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x0003a848u) {
+        error = "_Grp_drawScreen16: assinatura Thumb inesperada";
+        return false;
+    }
+    // Grp context pointer is stored in GOT at entry + 0x18 + literal + 0x164:
+    // pc at 0x987c is 0x9880. 0x9880 + 0x3a848 = GOT base 0x440c8.
+    const uint32_t got = imageBase + 0x9880u + literal;
+    const uint32_t grpGotEntry = got + 0x164u;
+    if (!readBytes(grpGotEntry, &drawScreenGrpCtxPtr_, sizeof(drawScreenGrpCtxPtr_)) ||
+        !drawScreenGrpCtxPtr_) {
+        error = "_Grp_drawScreen16: ponteiro de contexto Grp invalido no GOT";
+        return false;
+    }
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "_Grp_drawScreen16: falha ao escrever instrucao Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastDrawScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastDrawScreen16), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("_Grp_drawScreen16 hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastDrawScreen16(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t dst = 0, src = 0, palettePtr = 0, width = 0, sp = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, dst) ||
+        !rt->readReg(UC_ARM_REG_R1, src) ||
+        !rt->readReg(UC_ARM_REG_R2, palettePtr) ||
+        !rt->readReg(UC_ARM_REG_R3, width) ||
+        !rt->readReg(UC_ARM_REG_SP, sp)) {
+        rt->fail("_Grp_drawScreen16: registradores invalidos");
+        return;
+    }
+    uint32_t height = 0, strideSrc = 0, stepDst = 0, strideDst = 0;
+    if (!rt->readBytes(sp, &height, 4) ||
+        !rt->readBytes(sp + 4, &strideSrc, 4) ||
+        !rt->readBytes(sp + 8, &stepDst, 4) ||
+        !rt->readBytes(sp + 12, &strideDst, 4)) {
+        rt->fail("_Grp_drawScreen16: leitura da pilha falhou");
+        return;
+    }
+    if (width == 0 || height == 0 || width > 2048 || height > 2048 || !palettePtr) {
+        return;
+    }
+    uint32_t key = 0;
+    if (!rt->readBytes(rt->drawScreenGrpCtxPtr_ + 0x50u, &key, 4)) {
+        rt->fail("_Grp_drawScreen16: leitura da cor chave (key) falhou");
+        return;
+    }
+
+    std::array<uint16_t, 256> palette{};
+    if (!rt->readBytes(palettePtr, palette.data(), palette.size() * sizeof(uint16_t))) {
+        rt->fail("_Grp_drawScreen16: leitura da paleta falhou");
+        return;
+    }
+
+    const int32_t stepDstBytes = static_cast<int32_t>(stepDst) * 2;
+    const int32_t strideDstBytes = static_cast<int32_t>(strideDst) * 2;
+    const uint16_t keyColor = static_cast<uint16_t>(key);
+
+    // Build 35 (Fase 0): le a imagem de origem em bloco quando as linhas sao
+    // contiguas (strideSrc == 0) e reutiliza o buffer entre chamadas, em vez
+    // de uma leitura do Unicorn por linha e uma alocacao por chamada.
+    const bool srcContiguous = (strideSrc == 0);
+    const size_t srcBytes = srcContiguous
+        ? static_cast<size_t>(width) * height : static_cast<size_t>(width);
+    if (rt->drawScreenScratch_.size() < srcBytes)
+        rt->drawScreenScratch_.resize(srcBytes);
+    if (srcContiguous &&
+        !rt->readBytes(src, rt->drawScreenScratch_.data(), srcBytes)) {
+        rt->fail("_Grp_drawScreen16: leitura da imagem falhou");
+        return;
+    }
+    // Destino contiguo no heap direto: aponta uma vez e indexa por linha,
+    // sem checar limites nem recalcular o ponteiro a cada pixel.
+    uint16_t *dstFlat = nullptr;
+    if (rt->hasDirectHeap_ && stepDstBytes == 2 && strideDstBytes == 0 &&
+        dst >= kHeapBase &&
+        static_cast<uint64_t>(dst) + static_cast<uint64_t>(width) * height * 2 <=
+            static_cast<uint64_t>(kHeapBase) + kHeapSize) {
+        dstFlat = reinterpret_cast<uint16_t *>(
+            rt->directHeap_.data() + (dst - kHeapBase));
+    }
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t *row = nullptr;
+        if (srcContiguous) {
+            row = rt->drawScreenScratch_.data() + static_cast<size_t>(y) * width;
+        } else {
+            if (!rt->readBytes(src, rt->drawScreenScratch_.data(), width)) {
+                rt->fail("_Grp_drawScreen16: leitura dos indices da linha falhou");
+                return;
+            }
+            row = rt->drawScreenScratch_.data();
+        }
+        if (dstFlat) {
+            uint16_t *dstRow = dstFlat + static_cast<size_t>(y) * width;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color == keyColor) continue;
+                dstRow[x] = blendScreen16(dstRow[x], color);
+            }
+        } else {
+            uint32_t curDst = dst;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color != keyColor) {
+                    uint16_t dstPixel = 0;
+                    if (rt->hasDirectHeap_ && curDst >= kHeapBase &&
+                        (curDst + 2) <= (kHeapBase + kHeapSize)) {
+                        uint8_t *p = rt->directHeap_.data() + (curDst - kHeapBase);
+                        dstPixel = static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+                        const uint16_t blended = blendScreen16(dstPixel, color);
+                        p[0] = static_cast<uint8_t>(blended);
+                        p[1] = static_cast<uint8_t>(blended >> 8);
+                    } else {
+                        if (rt->readBytes(curDst, &dstPixel, 2)) {
+                            const uint16_t blended = blendScreen16(dstPixel, color);
+                            rt->writeBytes(curDst, &blended, 2);
+                        }
+                    }
+                }
+                curDst = static_cast<uint32_t>(static_cast<int32_t>(curDst) + stepDstBytes);
+            }
+        }
+        src = static_cast<uint32_t>(static_cast<int32_t>(src) + static_cast<int32_t>(width) + static_cast<int32_t>(strideSrc));
+        dst = static_cast<uint32_t>(static_cast<int32_t>(dst) + static_cast<int32_t>(width) * stepDstBytes + strideDstBytes);
+    }
+    ++rt->nativeDrawScreen16Calls_;
+}
+
+// Native acceleration for _Grp_drawAlpScreen16 (Android ELF Thumb +0x9a00)
+// Screen blend mode with secondary alpha layer.
+bool ArmImportRuntime::enableNativeDrawAlpScreen16(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0x9a00u;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0x9b8cu, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x0003a6b0u) {
+        error = "_Grp_drawAlpScreen16: assinatura Thumb inesperada";
+        return false;
+    }
+    const uint32_t got = imageBase + 0x9a18u + literal;
+    const uint32_t grpGotEntry = got + 0x164u;
+    if (!readBytes(grpGotEntry, &drawScreenGrpCtxPtr_, sizeof(drawScreenGrpCtxPtr_)) ||
+        !drawScreenGrpCtxPtr_) {
+        error = "_Grp_drawAlpScreen16: ponteiro de contexto Grp invalido no GOT";
+        return false;
+    }
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "_Grp_drawAlpScreen16: falha ao escrever instrucao Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastDrawAlpScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastDrawAlpScreen16), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("_Grp_drawAlpScreen16 hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastDrawAlpScreen16(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t dst = 0, src = 0, palettePtr = 0, width = 0, sp = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, dst) ||
+        !rt->readReg(UC_ARM_REG_R1, src) ||
+        !rt->readReg(UC_ARM_REG_R2, palettePtr) ||
+        !rt->readReg(UC_ARM_REG_R3, width) ||
+        !rt->readReg(UC_ARM_REG_SP, sp)) {
+        rt->fail("_Grp_drawAlpScreen16: registradores invalidos");
+        return;
+    }
+    uint32_t height = 0, strideSrc = 0, stepDst = 0, strideDst = 0;
+    if (!rt->readBytes(sp, &height, 4) ||
+        !rt->readBytes(sp + 4, &strideSrc, 4) ||
+        !rt->readBytes(sp + 8, &stepDst, 4) ||
+        !rt->readBytes(sp + 12, &strideDst, 4)) {
+        rt->fail("_Grp_drawAlpScreen16: leitura da pilha falhou");
+        return;
+    }
+    if (width == 0 || height == 0 || width > 2048 || height > 2048 || !palettePtr) {
+        return;
+    }
+    uint32_t key = 0, alpha = 0;
+    if (!rt->readBytes(rt->drawScreenGrpCtxPtr_ + 0x50u, &key, 4) ||
+        !rt->readBytes(rt->drawScreenGrpCtxPtr_ + 0x68u, &alpha, 4)) {
+        rt->fail("_Grp_drawAlpScreen16: leitura da cor chave/alpha falhou");
+        return;
+    }
+
+    std::array<uint16_t, 256> palette{};
+    if (!rt->readBytes(palettePtr, palette.data(), palette.size() * sizeof(uint16_t))) {
+        rt->fail("_Grp_drawAlpScreen16: leitura da paleta falhou");
+        return;
+    }
+
+    const int32_t stepDstBytes = static_cast<int32_t>(stepDst) * 2;
+    const int32_t strideDstBytes = static_cast<int32_t>(strideDst) * 2;
+    const uint16_t keyColor = static_cast<uint16_t>(key);
+    constexpr uint32_t alphaMask = 0x07e0f81fu;
+
+    // Build 35 (Fase 0): mesma otimizacao do _Grp_drawScreen16: leitura da
+    // origem em bloco quando as linhas sao contiguas e buffer reutilizado.
+    const bool srcContiguous = (strideSrc == 0);
+    const size_t srcBytes = srcContiguous
+        ? static_cast<size_t>(width) * height : static_cast<size_t>(width);
+    if (rt->drawScreenScratch_.size() < srcBytes)
+        rt->drawScreenScratch_.resize(srcBytes);
+    if (srcContiguous &&
+        !rt->readBytes(src, rt->drawScreenScratch_.data(), srcBytes)) {
+        rt->fail("_Grp_drawAlpScreen16: leitura da imagem falhou");
+        return;
+    }
+    // Destino contiguo no heap direto: aponta uma vez e indexa por linha.
+    uint16_t *dstFlat = nullptr;
+    if (rt->hasDirectHeap_ && stepDstBytes == 2 && strideDstBytes == 0 &&
+        dst >= kHeapBase &&
+        static_cast<uint64_t>(dst) + static_cast<uint64_t>(width) * height * 2 <=
+            static_cast<uint64_t>(kHeapBase) + kHeapSize) {
+        dstFlat = reinterpret_cast<uint16_t *>(
+            rt->directHeap_.data() + (dst - kHeapBase));
+    }
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t *row = nullptr;
+        if (srcContiguous) {
+            row = rt->drawScreenScratch_.data() + static_cast<size_t>(y) * width;
+        } else {
+            if (!rt->readBytes(src, rt->drawScreenScratch_.data(), width)) {
+                rt->fail("_Grp_drawAlpScreen16: leitura dos indices da linha falhou");
+                return;
+            }
+            row = rt->drawScreenScratch_.data();
+        }
+        if (dstFlat) {
+            uint16_t *dstRow = dstFlat + static_cast<size_t>(y) * width;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color == keyColor) continue;
+                const uint16_t dstPixel = dstRow[x];
+                const uint16_t blended = blendScreen16(dstPixel, color);
+                const uint32_t a = (dstPixel | (dstPixel << 16)) & alphaMask;
+                const uint32_t b = (blended | (blended << 16)) & alphaMask;
+                const uint32_t prod = static_cast<uint32_t>(static_cast<uint64_t>(a - b) * alpha);
+                int32_t signedProd = 0;
+                std::memcpy(&signedProd, &prod, sizeof(prod));
+                const uint32_t mixed = (b + static_cast<uint32_t>(signedProd >> 4)) & alphaMask;
+                dstRow[x] = static_cast<uint16_t>(mixed | (mixed >> 16));
+            }
+        } else {
+            uint32_t curDst = dst;
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint16_t color = palette[row[x]];
+                if (color != keyColor) {
+                    uint16_t dstPixel = 0;
+                    if (rt->hasDirectHeap_ && curDst >= kHeapBase &&
+                        (curDst + 2) <= (kHeapBase + kHeapSize)) {
+                        uint8_t *p = rt->directHeap_.data() + (curDst - kHeapBase);
+                        dstPixel = static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+                        const uint16_t blended = blendScreen16(dstPixel, color);
+                        const uint32_t a = (dstPixel | (dstPixel << 16)) & alphaMask;
+                        const uint32_t b = (blended | (blended << 16)) & alphaMask;
+                        const uint32_t prod = static_cast<uint32_t>(static_cast<uint64_t>(a - b) * alpha);
+                        int32_t signedProd = 0;
+                        std::memcpy(&signedProd, &prod, sizeof(prod));
+                        const uint32_t mixed = (b + static_cast<uint32_t>(signedProd >> 4)) & alphaMask;
+                        const uint16_t finalColor = static_cast<uint16_t>(mixed | (mixed >> 16));
+                        p[0] = static_cast<uint8_t>(finalColor);
+                        p[1] = static_cast<uint8_t>(finalColor >> 8);
+                    } else {
+                        if (rt->readBytes(curDst, &dstPixel, 2)) {
+                            const uint16_t blended = blendScreen16(dstPixel, color);
+                            const uint32_t a = (dstPixel | (dstPixel << 16)) & alphaMask;
+                            const uint32_t b = (blended | (blended << 16)) & alphaMask;
+                            const uint32_t prod = static_cast<uint32_t>(static_cast<uint64_t>(a - b) * alpha);
+                            int32_t signedProd = 0;
+                            std::memcpy(&signedProd, &prod, sizeof(prod));
+                            const uint32_t mixed = (b + static_cast<uint32_t>(signedProd >> 4)) & alphaMask;
+                            const uint16_t finalColor = static_cast<uint16_t>(mixed | (mixed >> 16));
+                            rt->writeBytes(curDst, &finalColor, 2);
+                        }
+                    }
+                }
+                curDst = static_cast<uint32_t>(static_cast<int32_t>(curDst) + stepDstBytes);
+            }
+        }
+        src = static_cast<uint32_t>(static_cast<int32_t>(src) + static_cast<int32_t>(width) + static_cast<int32_t>(strideSrc));
+        dst = static_cast<uint32_t>(static_cast<int32_t>(dst) + static_cast<int32_t>(width) * stepDstBytes + strideDstBytes);
+    }
+    ++rt->nativeDrawAlpScreen16Calls_;
+}
+
+// Fase 4 — efeitos de tela inteira nativos.
+//
+// O modelo de framebuffer do original, confirmado por desmontagem:
+// MC_GRP_GET_FRAME_BUFFER_POINTER(handle) le a tabela de 5 handles em
+// GOT+0x258; cada entrada aponta para {largura u32, altura u32, pixels
+// u32}. Grp_create guarda em Grp+0 o handle da tela (0) e em Grp+4 o
+// handle off-screen; Grp+0x48 e o bpp (16) e Grp+0x54 e a cor de
+// preenchimento do brilho (branco). bright/dark/gray nao mexem no
+// framebuffer da tela (handle == Grp[0] retorna); blur nao tem a
+// guarda e desfoca a tela tambem.
+//
+// Os hooks seguem o padrao dos outros aceleradores: conferem a
+// assinatura Thumb da entrada, remendam a entrada com `bx lr` e
+// instalam um UC_HOOK_CODE. A funcao antiga continua na .so (a reserva)
+// e volta so de desligar a chave: DESTINIA_FAST_BRIGHT / _DARK /
+// _GRAY / _BLUR no teste, ou -DDESTINIA_NATIVE_SCREENFX=1 no build.
+// Sem a chave, nada muda no jogo.
+bool ArmImportRuntime::resolveScreenFxState(
+    uint32_t imageBase, std::string &error) {
+    if (screenFxResolved_) return true;
+    // A base .got (+0x440c8) foi verificada nas quatro funcoes: cada
+    // literal de GOT resolve para ela (bright 0x39bbe, dark 0x39af6,
+    // gray 0x399f6, blur 0x39ca6).
+    const uint32_t got = imageBase + 0x440c8u;
+    auto readSlot = [&](uint32_t offset, uint32_t &out,
+                        const char *what) {
+        if (!readBytes(got + offset, &out, sizeof(out)) || !out) {
+            error = std::string("ScreenFx: ponteiro invalido (") + what +
+                    ")";
+            return false;
+        }
+        return true;
+    };
+    if (!readSlot(0x164u, screenFxGrpCtxPtr_, "Grp")) return false;
+    if (!readSlot(0x258u, screenFxFbTablePtr_,
+                  "tabela de framebuffers")) return false;
+    if (!readSlot(0x20cu, screenFxBrightScratch1Ptr_,
+                  "BRIGHT16 temporario 1")) return false;
+    if (!readSlot(0x264u, screenFxScratchPtr_, "temporario de pixel"))
+        return false;
+    if (!readSlot(0x214u, screenFxGrayMaskAPtr_, "mascara de cinza A"))
+        return false;
+    if (!readSlot(0x2c8u, screenFxGrayMaskBPtr_, "mascara de cinza B"))
+        return false;
+    screenFxResolved_ = true;
+    return true;
+}
+
+// Resolve o framebuffer do handle MC e devolve os pixels. Devolve false
+// quando o original tambem nao faria nada (handle da tela, bpp diferente
+// de 16, handle invalido ou entrada vazia). False nao e erro: e "nao faz
+// nada", igual ao retorno antecipado do ARM32. O teste de hash de
+// quadros no CI detecta se o hook pular um efeito que deveria rodar.
+bool ArmImportRuntime::screenFxAcquire(
+    uint32_t handle, bool allowScreen, ScreenFxTarget &target) {
+    target = ScreenFxTarget{};
+    if (handle > 4) return false;
+    uint32_t screenHandle = 0, bpp = 0;
+    if (!readBytes(screenFxGrpCtxPtr_, &screenHandle,
+                   sizeof(screenHandle)) ||
+        !readBytes(screenFxGrpCtxPtr_ + 0x48u, &bpp, sizeof(bpp)))
+        return false;
+    if ((!allowScreen && handle == screenHandle) || bpp != 0x10u)
+        return false;
+    uint32_t entry = 0;
+    if (!readBytes(screenFxFbTablePtr_ + handle * 4u, &entry,
+                   sizeof(entry)) ||
+        !entry)
+        return false;
+    uint32_t width = 0, height = 0, address = 0;
+    if (!readBytes(entry, &width, sizeof(width)) ||
+        !readBytes(entry + 4u, &height, sizeof(height)) ||
+        !readBytes(entry + 8u, &address, sizeof(address)))
+        return false;
+    if (!width || !height || width > 2048 || height > 2048 || !address)
+        return false;
+    const size_t count = static_cast<size_t>(width) * height;
+    const size_t bytes = count * 2;
+    if (bytes > 8u * 1024u * 1024u) return false;
+    target.address = address;
+    target.width = width;
+    target.height = height;
+    target.count = count;
+    if (hasDirectHeap_ && address >= kHeapBase &&
+        static_cast<uint64_t>(address) + bytes <=
+            static_cast<uint64_t>(kHeapBase) + kHeapSize) {
+        target.pixels = reinterpret_cast<uint16_t *>(
+            directHeap_.data() + (address - kHeapBase));
+        target.direct = true;
+        return true;
+    }
+    if (screenFxScratch_.size() < bytes) screenFxScratch_.resize(bytes);
+    if (!readBytes(address, screenFxScratch_.data(), bytes)) return false;
+    target.pixels = reinterpret_cast<uint16_t *>(screenFxScratch_.data());
+    return true;
+}
+
+void ArmImportRuntime::screenFxFlush(const ScreenFxTarget &target) {
+    if (!target.direct && target.pixels && target.count)
+        writeBytes(target.address, target.pixels, target.count * 2);
+}
+
+bool ArmImportRuntime::enableNativeBrightScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa4f8u;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa5b4u, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x4657u || literal != 0x00039bbeu) {
+        error = "Grp_brightScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_brightScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastBrightScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastBrightScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_brightScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+// Fase 7, opcao (a) — Multi Mode desligado, sem remover nada.
+// O hook observa o retorno do Comm_flush() do login do Multi (o BL em
+// 0x22cc6, dentro de MenuCanvas_mKeyPressed, estado 8). Quando o flush
+// acabou de por a espera de rede (MMain.netState = 1), o handler desfaz
+// o efeito: netState volta a 0 (o MMain_run nunca ve a espera e nunca
+// dispara o erro 15), Comm.pendingSendLen volta a 0 (nada para enviar) e
+// Menu.state volta a 1 (menu principal). O pacote de 111 bytes fica
+// parado no sendBuf do convidado e ninguem o consome no iPhone. As
+// funcoes Comm_* continuam intactas e todos os outros chamadores de
+// Comm_flush() passam direto, sem o hook tocar em nada.
+// Sem o hook (flag desligada) o jogo volta ao comportamento do build 35.
+bool ArmImportRuntime::enableSingleModeMenu(
+    uint32_t imageBase, std::string &error) {
+    namespace single = destinia::single_mode;
+    const uint32_t callSite = imageBase + single::kLoginFlushCallSite;
+    uint8_t site[sizeof(single::kLoginSiteBytes)] = {};
+    if (!readBytes(callSite, site, sizeof(site)) ||
+        !single::validateLoginSite(site, sizeof(site))) {
+        error = "Single Mode: assinatura do login Multi inesperada";
+        return false;
+    }
+    singleModeMenuAddress_ = imageBase + single::kMenuOffset;
+    singleModeMMainAddress_ = imageBase + single::kMMainOffset;
+    singleModeCommAddress_ = imageBase + single::kCommOffset;
+    const uint32_t returnSite =
+        imageBase + single::kLoginFlushReturnSite;
+    const uc_err hooked = uc_hook_add(
+        uc_, &singleModeHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onSingleModeLoginReturn), this,
+        returnSite, returnSite);
+    if (hooked != UC_ERR_OK) {
+        error = std::string("Single Mode hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastBrightScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0, levelRaw = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle) ||
+        !rt->readReg(UC_ARM_REG_R1, levelRaw)) {
+        rt->fail("Grp_brightScreen: registradores invalidos");
+        return;
+    }
+    int32_t level = static_cast<int32_t>(levelRaw);
+    if (level <= 0) return;
+    if (level > 256) level = 256;
+    const int factor = screenFxFactor(level);
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, false, target)) return;
+    if (factor == 15) {
+        // Fator maximo: o original preenche com Grp+0x54 (branco).
+        uint32_t fillColor = 0;
+        if (!rt->readBytes(rt->screenFxGrpCtxPtr_ + 0x54u, &fillColor,
+                            sizeof(fillColor))) {
+            rt->fail("Grp_brightScreen: leitura da cor falhou");
+            return;
+        }
+        const uint16_t fill = static_cast<uint16_t>(fillColor);
+        for (size_t i = 0; i < target.count; ++i) target.pixels[i] = fill;
+    } else {
+        uint32_t scratchMasked = 0, scratchResult = 0;
+        for (size_t i = 0; i < target.count; ++i) {
+            const Bright16Result done =
+                bright16Pixel(target.pixels[i], factor);
+            target.pixels[i] = done.pixel;
+            scratchMasked = done.scratchMasked;
+            scratchResult = done.scratchResult;
+        }
+        rt->screenFxFlush(target);
+        // O original guarda os temporarios a cada pixel; nada le no
+        // meio do loop, entao gravar so os do ultimo pixel basta.
+        if (target.count &&
+            (!rt->writeBytes(rt->screenFxBrightScratch1Ptr_, &scratchMasked,
+                              sizeof(scratchMasked)) ||
+             !rt->writeBytes(rt->screenFxScratchPtr_, &scratchResult,
+                             sizeof(scratchResult)))) {
+            rt->fail("Grp_brightScreen: escrita do temporario falhou");
+            return;
+        }
+        ++rt->nativeBrightScreenCalls_;
+        return;
+    }
+    rt->screenFxFlush(target);
+    ++rt->nativeBrightScreenCalls_;
+}
+
+bool ArmImportRuntime::enableNativeDarkScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa5bcu;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa6acu, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x00039af6u) {
+        error = "Grp_darkScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_darkScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastDarkScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastDarkScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_darkScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastDarkScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0, levelRaw = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle) ||
+        !rt->readReg(UC_ARM_REG_R1, levelRaw)) {
+        rt->fail("Grp_darkScreen: registradores invalidos");
+        return;
+    }
+    int32_t level = static_cast<int32_t>(levelRaw);
+    if (level <= 0) return;
+    if (level > 256) level = 256;
+    const int factor = screenFxFactor(level);
+    if (factor == 0) return;
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, false, target)) return;
+    if (factor == 15) {
+        // Fator maximo: o original preenche de preto.
+        for (size_t i = 0; i < target.count; ++i) target.pixels[i] = 0;
+    } else {
+        uint32_t scratch = 0;
+        for (size_t i = 0; i < target.count; ++i) {
+            const Dark16Result done =
+                dark16Pixel(target.pixels[i], factor);
+            target.pixels[i] = done.pixel;
+            scratch = done.scratch;
+        }
+        rt->screenFxFlush(target);
+        if (target.count &&
+            !rt->writeBytes(rt->screenFxScratchPtr_, &scratch,
+                            sizeof(scratch))) {
+            rt->fail("Grp_darkScreen: escrita do temporario falhou");
+            return;
+        }
+        ++rt->nativeDarkScreenCalls_;
+        return;
+    }
+    rt->screenFxFlush(target);
+    ++rt->nativeDarkScreenCalls_;
+}
+
+bool ArmImportRuntime::enableNativeGrayScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa6bcu;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa774u, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x000399f6u) {
+        error = "Grp_grayScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_grayScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastGrayScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastGrayScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_grayScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastGrayScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle)) {
+        rt->fail("Grp_grayScreen: registradores invalidos");
+        return;
+    }
+    // As mascaras vem dos globais do jogo, como no original; nao sao
+    // fixas no codigo nativo.
+    uint32_t maskBlue = 0, maskGreen = 0;
+    if (!rt->readBytes(rt->screenFxGrayMaskAPtr_, &maskBlue,
+                       sizeof(maskBlue)) ||
+        !rt->readBytes(rt->screenFxGrayMaskBPtr_, &maskGreen,
+                       sizeof(maskGreen))) {
+        rt->fail("Grp_grayScreen: leitura das mascaras falhou");
+        return;
+    }
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, false, target)) return;
+    uint32_t scratch = 0;
+    for (size_t i = 0; i < target.count; ++i) {
+        const Gray16Result done =
+            gray16Pixel(target.pixels[i], maskBlue, maskGreen);
+        target.pixels[i] = done.pixel;
+        scratch = done.gray;
+    }
+    rt->screenFxFlush(target);
+    if (target.count &&
+        !rt->writeBytes(rt->screenFxScratchPtr_, &scratch,
+                        sizeof(scratch))) {
+        rt->fail("Grp_grayScreen: escrita do temporario falhou");
+        return;
+    }
+    ++rt->nativeGrayScreenCalls_;
+}
+
+bool ArmImportRuntime::enableNativeBlurScreen(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry = imageBase + 0xa3e0u;
+    uint16_t op0 = 0, op1 = 0;
+    uint32_t literal = 0;
+    if (!readBytes(entry, &op0, sizeof(op0)) ||
+        !readBytes(entry + 2, &op1, sizeof(op1)) ||
+        !readBytes(imageBase + 0xa4ecu, &literal, sizeof(literal)) ||
+        op0 != 0xb5f0u || op1 != 0x465fu || literal != 0x00039ca6u) {
+        error = "Grp_blurScreen: assinatura Thumb inesperada";
+        return false;
+    }
+    if (!resolveScreenFxState(imageBase, error)) return false;
+    const uint16_t returnToLR = 0x4770u; // Thumb bx lr
+    if (!writeBytes(entry, &returnToLR, sizeof(returnToLR))) {
+        error = "Grp_blurScreen: nao foi possivel instalar codigo Thumb";
+        return false;
+    }
+    const uc_err hooked = uc_hook_add(
+        uc_, &fastBlurScreenHook_, UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastBlurScreen), this, entry, entry);
+    if (hooked != UC_ERR_OK) {
+        writeBytes(entry, &op0, sizeof(op0));
+        error = std::string("Grp_blurScreen: hook: ") + uc_strerror(hooked);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastBlurScreen(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, handle)) {
+        rt->fail("Grp_blurScreen: registradores invalidos");
+        return;
+    }
+    // blurScreen nao tem a guarda do handle da tela: desfoca a tela
+    // tambem. Por isso allowScreen=true, diferente dos outros tres.
+    ScreenFxTarget target;
+    if (!rt->screenFxAcquire(handle, true, target)) return;
+    blurScreenPixels(target.pixels, target.width, target.height);
+    rt->screenFxFlush(target);
+    ++rt->nativeBlurScreenCalls_;
+}
+
+void ArmImportRuntime::onSingleModeLoginReturn(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    namespace single = destinia::single_mode;
+    uint32_t menuState = 0;
+    uint16_t netState = 0;
+    // Qualquer leitura que falhe nao faz nada: o fluxo original do
+    // build 35 segue (espera e erro 15). Nunca parar a emulacao aqui.
+    if (!rt->readBytes(
+            rt->singleModeMenuAddress_ + single::kMenuStateOffset,
+            &menuState, sizeof(menuState)) ||
+        !rt->readBytes(
+            rt->singleModeMMainAddress_ + single::kMMainNetStateOffset,
+            &netState, sizeof(netState)) ||
+        !single::shouldUndoLogin(menuState, netState)) {
+        return;
+    }
+    const uint32_t backToMainMenu = single::kMenuStateMainMenu;
+    const uint16_t noNetWait = 0;
+    const uint32_t nothingPending = 0;
+    if (!rt->writeBytes(
+            rt->singleModeMMainAddress_ + single::kMMainNetStateOffset,
+            &noNetWait, sizeof(noNetWait)) ||
+        !rt->writeBytes(
+            rt->singleModeCommAddress_ + single::kCommPendingSendLenOffset,
+            &nothingPending, sizeof(nothingPending)) ||
+        !rt->writeBytes(
+            rt->singleModeMenuAddress_ + single::kMenuStateOffset,
+            &backToMainMenu, sizeof(backToMainMenu))) {
+        return;
+    }
+    rt->singleModeBlockedCount_.fetch_add(1u, std::memory_order_relaxed);
+}
+
+} // namespace destinia

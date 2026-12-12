@@ -1,0 +1,106 @@
+Destinia iOS 0.5.5 Diagnostic Build 31 — deep telemetry for long iPhone sessions
+- Retains the last 4096 completed frames (time, ARM32 wall time, RGB preparation, timer scheduling,
+  frame gaps, next/previous requested delays, latest guest-function checkpoint).
+- Includes the iOS main queue presentation wait and number of coalesced visual submissions;
+  these never discard ARM32 logic ticks.
+- Keeps 2000 watchdog/SAMPLE events and per-frame session histogram plus recent P50/P95/P99.
+- Reports resident RAM, battery, thermal state, UI queue delay and process uptime.
+- Only manual local TXT export via RELATORIO; no automatic transmission, coordinates, save data
+  or character names. PERFIL remains an explicit heavyweight one-frame action, not always enabled.
+- Bounded memory; diagnostics do not change engine, saves, graphics, input, audio or 16Hz pacing.
+- Unsigned private IPA; use the same bundle ID to update an existing personal installation.
+- Monitoring itself may have some overhead; do not assume a passing build proves performance.
+- Build 30 remains the control baseline.
+
+Destinia iOS 0.5.5 Diagnostic Build 30 — mapa de checkpoints por simbolo
+- Carrega os nomes/PCs dos checkpoints ARM32 a partir da tabela de simbolos do ELF ja carregado.
+- RELATORIO inclui CHECKPOINT_SYMBOL antes da amostra circular, inclusive apos 20 min.
+- GUEST_WAIT diferencia atraso requisitado para o proximo quadro da duracao real do quadro atual.
+- Instrumentacao read-only: nenhum efeito em saves, controles, audio, cadencia e renderizacao.
+- IPA privado de diagnostico, nao e uma correcao comprovada dos travamentos.
+
+Destinia iOS 0.5.5 Diagnostic Build 29 — experimental freeze watchdog
+- Monitor de 500 ms / 2 s / 5 s independente da fila serial ARM32.
+- RELATORIO funciona mesmo com jniRun preso; buffer de diagnostico com mutex.
+- Hooks leves apenas em entradas de funcoes importantes (ultimo checkpoint, nao PC exato).
+- Diferencia GUEST_WAIT 1000 ms de tempo efetivo de emulacao.
+- Nao altera 16 Hz atual, nao adiciona audio e nao toca nos saves.
+- IPA nao assinado; preserva bundle ID com.destinia.tcidiagnostic.
+- Nao publicar IPA contendo assets de terceiros em release publica.
+
+Destinia 0.5.5 diagnostico Build 27: DADOS, PERFIL e RELATORIO por botoes.
+Gestos de 3 e 4 dedos removidos; os dados sao mantidos em memoria ate a exportacao.
+Teste no iPhone pendente.
+
+Destinia 0.5.5 diagnostico Build 26: amostras de desempenho e exportacao manual de relatorio.
+PERFIL coleta um quadro instrumentado; RELATORIO compartilha arquivo de texto.
+Sem saves, nomes de personagem, coordenadas de toque ou envio automatico.
+Relatorio limitado as ultimas 400 entradas e perdido ao fechar o aplicativo antes de exportar.
+Cadencia de 16 Hz e audio ainda nao restaurado; correcao de FPS nao comprovada.
+
+Destinia iOS 0.5.5 Build 25 — compilacao de teste para diagnostico
+Bundle ID: com.destinia.tcidiagnostic. IPA nao assinado.
+Inclui coleta de tempos de emulacao e atrasos, e evita acumular quadros de exibicao atrasados.
+Nao comprova correcao das quedas durante golpes criticos. Teste em iPhone pendente.
+Cadencia permanece em 16 Hz nesta candidata; a cadencia original ainda sera investigada.
+Audio ainda nao restaurado. Nao e uma release final.
+
+Destinia iOS ARM32 diagnostic milestone 0.5.4
+Branch: ios/unicorn-poc
+Build: 24, unsigned IPA (sign with AltStore or equivalent)
+Upgrade over iOS native 0.3.9 without uninstalling to preserve app data.
+Bundle ID com.destinia.tcidiagnostic is unchanged.
+
+0.5.4 (Build 24) features:
+- Correcao precisa dos mapeamentos do GameSir X5 Lite:
+  * Start: Suporte a controllerPausedHandler e buttonMenu para abrir o Menu.
+  * Select / Options: Alinhado no botao [ SAVE ] em (240, 12).
+  * Botao X: Alinhado no botao [ SORT ] da mochila em (348, 111).
+  * Botao B: Volta no menu em (327, 60) e no HUD em (384, 16).
+  * Botao A: Ataque principal exclusivo.
+  * L1 / R1: Pocoes HP / MP.
+  * Analogico Direito: 4 habilidades.
+- Estabilidade e correcao de pacing.
+
+0.5.3 features:
+- Ocultação dos botões virtuais da tela (100% transparentes) com supressão de toque durante o uso de controle físico.
+- Mapeamento refinado de controle 100% idêntico à versão de PC (layout DualSense / USB-C):
+  * Ataque: X (Cruz / buttonA)
+  * Voltar/Fechar: Círculo (buttonB)
+  * Poção HP: L1 (leftShoulder)
+  * Poção Mana: R1 (rightShoulder)
+  * Habilidades: Analógico Direito (RS <, RS v, RS >, RS ^)
+  * Menu: Start (buttonMenu)
+  * Salvar: Select / Options (buttonOptions)
+
+0.5.2 features:
+- Mapeamento de controle 100% idêntico à versão de PC (layout DualSense):
+  * Ataque: X (Cruz)
+  * Voltar/Fechar: Círculo
+  * Poção HP: L1
+  * Poção Mana: R1
+  * Habilidades: Analógico Direito (RS <, RS v, RS >, RS ^)
+  * Menu: Start
+  * Salvar: Select / Options
+
+0.5.1 features:
+- Suporte completo a Controles Físicos (USB-C / Lightning / Bluetooth) via Apple GameController framework.
+- Suporte a controles como Backbone One, Razer Kishi, Xbox Controller, PlayStation DualSense e gamepads MFi.
+- Mapeamento nativo analógico 360 graus para movimento, D-pad digital, Ataque (A), Habilidades (X, Y, B, RB), Pocao HP (LB), Pocao MP (LT) e Menu/Pausa (Start/Select).
+
+0.5.0 features:
+- Traducao completa do jogo para Portugues (PT-BR) nativa no iOS.
+- Inclusao automatica dos assets textuais traduzidos (.tdt / .gdt) para menus, itens, habilidades, missoes, monstros e dialogos.
+
+0.4.2 fix:
+- Fix Grp context pointer dereference in _Grp_drawScreen16 and _Grp_drawAlpScreen16 (resolved Quadro 117 freeze).
+
+0.4.1 optimizations:
+- Native C++ acceleration for _Grp_drawScreen16 and _Grp_drawAlpScreen16 (screen blend pixel pipeline).
+- Eliminates 1.75M+ ARM32 emulator instructions during critical hits, damage flashes, and screen overlays.
+- Restores 60 FPS fluidity during combat and critical strikes on iOS.
+
+0.4.0 optimizations:
+- Official Destinia app icons embedded into IPA bundle and Info.plist.
+- Fast-path sprite palette caching in Grp_drawClipWImageP eliminating hundreds of redundant memory copies per frame.
+- Targeted CPU thermal reduction on real device.

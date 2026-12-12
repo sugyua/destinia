@@ -1,0 +1,24 @@
+name: Destinia U4 U5 staging smoke tests
+on:
+  push:
+    branches: [codex/ios-b45-u4-staging]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run isolated native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          bash ios/tools/test_u4_u5.sh || rc=$?
+          if [[ "$rc" == 3 ]]; then
+            echo "::warning::Smoke tests passed; differential vectors missing. Not release validation."
+          elif [[ "$rc" != 0 ]]; then
+            exit "$rc"
+          fi

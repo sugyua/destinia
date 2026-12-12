@@ -1,0 +1,238 @@
+#pragma once
+#include <unicorn/unicorn.h>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <map>
+#include <array>
+#include <utility>
+#include <vector>
+#include <vector>
+#include <string>
+
+// Save seguro nativo (Fase 3): sem ele, fopen/fwrite vao direto para
+// o arquivo vivo. Com ele (padrao), o runtime desvia escritas de
+// msave.dat / saveN.dat para o gerenciador. Compilar com
+// DESTINIA_NATIVE_SAFE_SAVE=0 volta ao comportamento antigo.
+#ifndef DESTINIA_NATIVE_SAFE_SAVE
+#define DESTINIA_NATIVE_SAFE_SAVE 1
+#endif
+#if DESTINIA_NATIVE_SAFE_SAVE
+#include "DestiniaSafeSave.h"
+#endif
+
+// Ponte minima entre a ABI ARM32 Android e a memoria isolada do Unicorn.
+// Nenhum ponteiro ARM32 e convertido diretamente para ponteiro nativo.
+namespace destinia {
+class ArmImportRuntime {
+public:
+    explicit ArmImportRuntime(uc_engine *engine,
+                             const std::map<std::string, uint32_t> &addresses);
+    ~ArmImportRuntime();
+    bool install(std::string &error);
+    bool enableNativeFillRect(uint32_t imageBase, std::string &error);
+    bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
+    bool enableNativeDodge16(uint32_t imageBase, std::string &error);
+    bool enableNativeSimpleClipRow(uint32_t imageBase, std::string &error);
+    bool enableNativePxlMultiply(uint32_t imageBase, std::string &error);
+    bool enableNativeAlpha16(uint32_t imageBase, std::string &error);
+    bool enableNativeAlphaRow(uint32_t imageBase, std::string &error);
+    bool enableNativeDrawScreen16(uint32_t imageBase, std::string &error);
+    bool enableNativeDrawAlpScreen16(uint32_t imageBase, std::string &error);
+    // Fase 4: efeitos de tela inteira (Grp_brightScreen, Grp_darkScreen,
+    // Grp_grayScreen, Grp_blurScreen). Desligados por padrao; ligam com
+    // DESTINIA_FAST_BRIGHT / _DARK / _GRAY / _BLUR no teste, ou com
+    // -DDESTINIA_NATIVE_SCREENFX=1 (ainda nao definido no workflow do
+    // iPhone — so depois do teste de hash de quadros no CI).
+    bool enableNativeBrightScreen(uint32_t imageBase, std::string &error);
+    bool enableNativeDarkScreen(uint32_t imageBase, std::string &error);
+    bool enableNativeGrayScreen(uint32_t imageBase, std::string &error);
+    bool enableNativeBlurScreen(uint32_t imageBase, std::string &error);
+    // Fase 7, opcao (a): desliga o Multi Mode no menu. Instala um hook no
+    // retorno do Comm_flush() do login do Multi que desfaz a espera de
+    // rede e devolve o jogador ao menu principal. Nenhuma funcao Comm_* e
+    // removida; sem a flag o jogo volta ao comportamento do build 35.
+    bool enableSingleModeMenu(uint32_t imageBase, std::string &error);
+    // Quantos logins do Multi foram bloqueados desde a ultima leitura
+    // (zera o contador ao ler; chamado a cada quadro pelo main.mm).
+    uint32_t takeSingleModeBlockedCount() {
+        return singleModeBlockedCount_.exchange(0u, std::memory_order_relaxed);
+    }
+    bool enableStallFunctionCheckpoints(const std::vector<uint32_t> &entries,
+                                        std::string &error);
+    bool selfTest(std::string &error);
+    bool selfTestJniBufferReuse(std::string &error);
+    bool runOriginalExport(uint32_t address, uint32_t &result,
+                           std::string &error);
+    void setPortugueseText(bool enabled) { portugueseTextEnabled_ = enabled; }
+    bool runGameInit(uint32_t address, const std::string &assetsRoot,
+                     std::string &error);
+    bool runGameFrame(uint32_t address, uint32_t frameNumber,
+                      std::vector<uint8_t> &frameBuffer, uint32_t &nextMs,
+                      std::string &error);
+    bool runGameTouch(uint32_t address, uint32_t x, uint32_t y,
+                      uint32_t type, std::string &error);
+    unsigned implementedCount() const;
+    const std::map<uint32_t,uint64_t> &profiledBlocks() const;
+    void requestGameplayProfile() { profileNextFrame_ = true; }
+    // Save seguro (Fase 3): resumo de uma linha e proximo evento
+    // pendente (restauracao/aviso). Sem o gerenciador, devolvem texto
+    // de desligado / false.
+    std::string safeSaveStatus() const;
+    bool safeSaveTakePendingEvent(std::string &event);
+    std::pair<uint64_t,uint64_t> directAccessCounts() const;
+    uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
+    uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
+    uint64_t nativePxlMultiplyCalls() const { return nativePxlMultiplyCalls_; }
+    uint64_t nativeBrightScreenCalls() const { return nativeBrightScreenCalls_; }
+    uint64_t nativeDarkScreenCalls() const { return nativeDarkScreenCalls_; }
+    uint64_t nativeGrayScreenCalls() const { return nativeGrayScreenCalls_; }
+    uint64_t nativeBlurScreenCalls() const { return nativeBlurScreenCalls_; }
+private:
+    static void onCode(uc_engine *, uint64_t, uint32_t, void *);
+    static void onProfileBlock(uc_engine *, uint64_t, uint32_t, void *);
+    static void onStallFunctionEntry(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastFillRow(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastSimpleClipRow(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastPxlMultiply(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastAlpha16(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastAlphaRow(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastDrawScreen16(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastDrawAlpScreen16(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastBrightScreen(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastDarkScreen(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastGrayScreen(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastBlurScreen(uc_engine *, uint64_t, uint32_t, void *);
+    // Alvo de um efeito de tela: pixels em memoria do host (heap direto
+    // do convidado ou copia de trabalho) e como devolve-los.
+    struct ScreenFxTarget {
+        uint16_t *pixels = nullptr;
+        uint32_t address = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        size_t count = 0;
+        bool direct = false;
+    };
+    bool resolveScreenFxState(uint32_t imageBase, std::string &error);
+    bool screenFxAcquire(uint32_t handle, bool allowScreen,
+                         ScreenFxTarget &target);
+    void screenFxFlush(const ScreenFxTarget &target);
+    static void onSingleModeLoginReturn(uc_engine *, uint64_t, uint32_t, void *);
+    static void onJniCode(uc_engine *, uint64_t, uint32_t, void *);
+    void dispatchJni(uint32_t address);
+    bool installJni(std::string &error);
+    bool readAssetName(uint32_t handle, std::string &name);
+    void dispatch(uint32_t address);
+    bool readCString(uint32_t address, std::string &value);
+    bool writeCString(uint32_t address, const std::string &value);
+    bool resolvePath(const std::string &guest, std::string &path);
+#if DESTINIA_NATIVE_SAFE_SAVE
+    void ensureSafeSaveConfigured();
+#endif
+    bool readReg(int reg, uint32_t &value);
+    bool writeReg(int reg, uint32_t value);
+    bool readBytes(uint32_t address, void *data, size_t bytes);
+    bool writeBytes(uint32_t address, const void *data, size_t bytes);
+    void fail(const std::string &reason);
+    bool invoke(const char *name, uint32_t a0, uint32_t a1,
+                uint32_t a2, uint32_t a3, uint32_t &result,
+                std::string &error);
+    uc_engine *uc_;
+    uc_hook hook_ = 0;
+    uc_hook jniHook_ = 0;
+    uc_hook profileHook_ = 0;
+    std::vector<uc_hook> stallEntryHooks_;
+    uc_hook fastFillHook_ = 0;
+    uc_hook fastSpriteHook_ = 0;
+    uc_hook fastDodgeHook_ = 0;
+    uc_hook fastSimpleClipHook_ = 0;
+    uc_hook fastPxlMultiplyHook_ = 0;
+    uc_hook fastAlphaHook_ = 0;
+    uc_hook fastAlpha16Hook_ = 0;
+    uc_hook fastDrawScreenHook_ = 0;
+    uc_hook fastDrawAlpScreenHook_ = 0;
+    uc_hook fastBrightScreenHook_ = 0;
+    uc_hook fastDarkScreenHook_ = 0;
+    uc_hook fastGrayScreenHook_ = 0;
+    uc_hook fastBlurScreenHook_ = 0;
+    // Fase 4: estado compartilhado dos efeitos de tela, resolvido uma
+    // vez em resolveScreenFxState a partir da GOT (.got em +0x440c8):
+    // +0x164 = endereco da struct Grp global, +0x258 = tabela de
+    // framebuffers MC (5 handles), +0x20c/+0x264 = globais de rascunho
+    // de pixel, +0x214/+0x2c8 = mascaras do cinza. Todos sao enderecos
+    // ARM32 lidos do convidado, nunca ponteiros nativos.
+    uint32_t screenFxGrpCtxPtr_ = 0;
+    uint32_t screenFxFbTablePtr_ = 0;
+    uint32_t screenFxBrightScratch1Ptr_ = 0;
+    uint32_t screenFxScratchPtr_ = 0;
+    uint32_t screenFxGrayMaskAPtr_ = 0;
+    uint32_t screenFxGrayMaskBPtr_ = 0;
+    bool screenFxResolved_ = false;
+    // Copia de trabalho do framebuffer do efeito (quando nao esta no
+    // heap direto); reutilizada entre chamadas, como drawScreenScratch_.
+    std::vector<uint8_t> screenFxScratch_;
+    uint64_t nativeBrightScreenCalls_ = 0;
+    uint64_t nativeDarkScreenCalls_ = 0;
+    uint64_t nativeGrayScreenCalls_ = 0;
+    uint64_t nativeBlurScreenCalls_ = 0;
+    // Fase 7, opcao (a): hook do retorno do login do Multi + enderecos
+    // das structs do convidado (Menu, MMain, Comm) e contador de bloqueios.
+    uc_hook singleModeHook_ = 0;
+    uint32_t singleModeMenuAddress_ = 0;
+    uint32_t singleModeMMainAddress_ = 0;
+    uint32_t singleModeCommAddress_ = 0;
+    std::atomic<uint32_t> singleModeBlockedCount_{0};
+    uint32_t drawScreenGrpCtxPtr_ = 0;
+    // Buffer reutilizavel do flash do golpe critico (build 35, Fase 0):
+    // guarda os indices de origem lidos do convidado, sem alocar por chamada.
+    std::vector<uint8_t> drawScreenScratch_;
+    std::array<uint32_t,3> alphaWords_{};
+    std::map<uint32_t,uint64_t> profileBlocks_;
+    bool profileNextFrame_ = false;
+    std::map<std::string, uint32_t> names_;
+    std::map<uint32_t, std::string> reverse_;
+    std::vector<uint8_t> directHeap_;
+    bool hasDirectHeap_ = false;
+    uint64_t directSpriteColumns_ = 0;
+    uint32_t lastSpritePalettePtr_ = 0;
+    std::array<uint16_t, 256> cachedSpriteColors_{};
+    uint64_t nativeAlphaRows_ = 0;
+    uint64_t nativeDodgeRows_ = 0;
+    uint64_t nativeSimpleClipRows_ = 0;
+    uint64_t nativePxlMultiplyCalls_ = 0;
+    uint64_t nativeDrawScreen16Calls_ = 0;
+    uint64_t nativeDrawAlpScreen16Calls_ = 0;
+    uint32_t pxlMultiplyGotBase_ = 0;
+    std::array<uint32_t,8> pxlMultiplyConfig_{};
+    bool pxlMultiplyConfigReady_ = false;
+    uint64_t directFillRows_ = 0;
+    uint32_t heapNext_ = 0x30000000;
+    uint32_t nextFile_ = 0x5000;
+    uint32_t nextArray_ = 0x1000;
+    uint32_t screenArray_ = 0;
+    uint32_t nextClass_ = 0x100;
+    std::map<uint32_t,std::vector<uint8_t>> arrays_;
+    std::map<uint32_t,uint32_t> arrayPointers_;
+    std::map<uint32_t,uint32_t> arrayBufferCapacities_;
+    // Buffers JNI desalocados podem ser reutilizados por outras arrays.
+    // A chave e a capacidade e o valor e o endereco ARM32.
+    std::multimap<uint32_t,uint32_t> reusableJniBuffers_;
+    std::string assetsRoot_;
+    bool portugueseTextEnabled_ = true;
+    std::map<std::string, std::vector<uint8_t>> translatedAssetCache_;
+    std::map<uint32_t, FILE *> files_;
+    // Save seguro (Fase 3): FILE* de escrita gerenciada -> caminho do
+    // arquivo vivo correspondente. O FILE* aponta para o temporario;
+    // o vivo so e tocado no fclose (publicacao atomica).
+    std::map<FILE *, std::filesystem::path> safeSaveFiles_;
+#if DESTINIA_NATIVE_SAFE_SAVE
+    SafeSaveManager safeSave_;
+#endif
+    bool safeSaveConfigured_ = false;
+    std::string lastError_;
+    unsigned implemented_ = 0;
+};
+}
