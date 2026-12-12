@@ -1,6 +1,24 @@
 @echo off
-setlocal
-
+setlocal DisableDelayedExpansion
+rem ===========================================================================
+rem  Testar compra - cancelamento seguro.bat
+rem  Teste experimental de cancelamento de compra, com save isolado.
+rem  Uso: Sem argumentos: abre o teste. O save original nao e alterado.
+rem  Ajuda: "Testar compra - cancelamento seguro.bat" /?  (tambem -h ou --help)
+rem  Codigos de saida: 0 = sucesso; 1 = pre-requisito ausente ou falha;
+rem  2 = opcao invalida (quando aplicavel); demais = codigo do programa chamado.
+rem ===========================================================================
+if "%~1"=="/?" goto ajuda
+if "%~1"=="-h" goto ajuda
+if "%~1"=="--help" goto ajuda
+goto inicio
+:ajuda
+echo Testar compra - cancelamento seguro.bat
+echo Teste experimental de cancelamento de compra, com save isolado.
+echo Uso: Sem argumentos: abre o teste. O save original nao e alterado.
+echo Codigos de saida: 0 sucesso; 1 pre-requisito ausente ou falha; 2 opcao invalida.
+exit /b 0
+:inicio
 set "ROOT=%~dp0"
 set "HOST_DIR=%ROOT%host_zoom"
 set "EXE=%HOST_DIR%\build\destinia_host.exe"
@@ -46,6 +64,7 @@ if not exist "%TEST_SAVE%" (
 
 set "PATH=%MSYS2_BIN%;%PATH%"
 cd /d "%HOST_DIR%"
+if errorlevel 1 exit /b 1
 
 echo TESTE EXPERIMENTAL: a compra pode mostrar cancelamento ou causar crash.
 echo O save original save_zoom800 nao sera alterado.

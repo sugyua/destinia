@@ -1,5 +1,24 @@
 @echo off
 setlocal DisableDelayedExpansion
+rem ===========================================================================
+rem  Testar Destinia.bat
+rem  Roda o diagnostico de testes (diagnostico\test_suite.ps1).
+rem  Uso: Sem argumentos: menu de escolha. Com argumentos: repassa todos ao test_suite.ps1.
+rem  Ajuda: "Testar Destinia.bat" /?  (tambem -h ou --help)
+rem  Codigos de saida: 0 = sucesso; 1 = pre-requisito ausente ou falha;
+rem  2 = opcao invalida (quando aplicavel); demais = codigo do programa chamado.
+rem ===========================================================================
+if "%~1"=="/?" goto ajuda
+if "%~1"=="-h" goto ajuda
+if "%~1"=="--help" goto ajuda
+goto inicio
+:ajuda
+echo Testar Destinia.bat
+echo Roda o diagnostico de testes (diagnostico\test_suite.ps1).
+echo Uso: Sem argumentos: menu de escolha. Com argumentos: repassa todos ao test_suite.ps1.
+echo Codigos de saida: 0 sucesso; 1 pre-requisito ausente ou falha; 2 opcao invalida.
+exit /b 0
+:inicio
 set "ROOT=%~dp0"
 where powershell.exe >nul 2>&1
 if errorlevel 1 (

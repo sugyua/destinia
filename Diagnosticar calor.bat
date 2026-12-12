@@ -1,17 +1,24 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 rem ===========================================================================
-rem  DIAGNOSTICAR CALOR - Destinia PC Port
-rem  Abre o jogo com o profiler ligado, mede o uso real de CPU da CPU do
-rem  processo em segundo plano e, quando voce fecha o jogo, gera um relatorio
-rem  explicando o que estava acontecendo (para achar a causa do aquecimento).
-rem
-rem  COMO USAR:
-rem    1. Dê dois cliques neste arquivo.
-rem    2. Jogue normalmente por um tempo (quanto mais tempo, melhor o dados).
-rem    3. Feche a janela do jogo.
-rem    4. O relatorio abre sozinho no Bloco de Notas.
+rem  Diagnosticar calor.bat
+rem  Abre o jogo com profiler, mede CPU e gera relatorio de calor ao fechar.
+rem  Uso: Sem argumentos: inicia o diagnostico; feche o jogo para gerar o relatorio.
+rem  Ajuda: "Diagnosticar calor.bat" /?  (tambem -h ou --help)
+rem  Codigos de saida: 0 = sucesso; 1 = pre-requisito ausente ou falha;
+rem  2 = opcao invalida (quando aplicavel); demais = codigo do programa chamado.
 rem ===========================================================================
+if "%~1"=="/?" goto ajuda
+if "%~1"=="-h" goto ajuda
+if "%~1"=="--help" goto ajuda
+goto inicio
+:ajuda
+echo Diagnosticar calor.bat
+echo Abre o jogo com profiler, mede CPU e gera relatorio de calor ao fechar.
+echo Uso: Sem argumentos: inicia o diagnostico; feche o jogo para gerar o relatorio.
+echo Codigos de saida: 0 sucesso; 1 pre-requisito ausente ou falha; 2 opcao invalida.
+exit /b 0
+:inicio
 set "ROOT=%~dp0"
 set "HOST_DIR=%ROOT%host"
 set "EXE=%HOST_DIR%\build\destinia_host.exe"
@@ -49,6 +56,7 @@ mkdir "%REPORT_DIR%" >nul 2>&1
 
 set "PATH=%MSYS2_BIN%;%PATH%"
 cd /d "%HOST_DIR%"
+if errorlevel 1 exit /b 1
 
 echo ==========================================================
 echo   DIAGNOSTICO DE CALOR - DESTINIA
@@ -80,9 +88,11 @@ if exist "%REPORT%" (
   echo Relatorio gerado:
   echo   "%REPORT%"
   start "" notepad "%REPORT%"
+  set "RESULT=0"
 ) else (
   echo Nao consegui gerar o relatorio. Veja o log bruto em:
   echo   "%LOG%"
+  set "RESULT=1"
 )
 pause
-exit /b 0
+exit /b %RESULT%
