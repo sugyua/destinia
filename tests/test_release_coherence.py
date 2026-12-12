@@ -24,6 +24,12 @@ class ReleaseCoherence(unittest.TestCase):
             self.assertIn('VERSION" DESTINIA_VERSION',cmake)
             self.assertIn('CMAKE_CONFIGURE_DEPENDS "${DESTINIA_PROJECT_ROOT}/VERSION"',cmake)
         self.assertTrue((ROOT/'release'/('NOTAS_'+v+'.md')).is_file())
+        # item 13.12 (DES-21): INSTALL.md acompanha a versao publicada
+        install=(ROOT/'INSTALL.md').read_text(encoding='utf-8')
+        self.assertIn(v+' Beta',install.splitlines()[0])
+        self.assertIn('destinia-'+v+'-beta-windows-x64.zip',install)
+        self.assertIn('destinia-'+v+'-beta-source.zip',install)
+        self.assertIn('/releases/tag/v'+v+'-beta',install)
 
     def test_source_manifest_covers_local_cpp_includes(self):
         files=set(json.loads((ROOT/'release/manifest.json').read_text())['files'])
