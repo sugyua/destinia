@@ -39,5 +39,18 @@ int main(){
  auto stopWrite=[&](uint32_t a,uint16_t v){stop.memory[a]=v;};
  auto stopUse=[&](int type){++stop.calls[type];stop.potion.config.enabled=false;return false;};
  if(stop.potion.update(stop.g,stopRead,stopWrite,stopUse,{}) || stop.calls[0]!=1 || stop.calls[1]!=0)return 19;
+ // DES-10: regressao explicita do bug corrigido nos PRs #7/#8 (fechados como
+ // superados; correcao vigente na main). Pre-correcao: limiar 35%, fallback
+ // que lia a palavra vizinha como PV maximo e sem guarda de PV cheio.
+ if(destinia::AutoPotionConfig{}.hpThresholdPercent!=50)return 20;
+ Fixture exact;exact.memory[exact.g+0x48f4]=500;exact.memory[exact.g+0x48f8]=1000;exact.available[0]=true;
+ if(!exact.run() || exact.calls[0]!=1)return 21; // 50% exatos consome
+ Fixture fiftyOne;fiftyOne.memory[fiftyOne.g+0x48f4]=510;fiftyOne.memory[fiftyOne.g+0x48f8]=1000;fiftyOne.available[0]=true;
+ if(fiftyOne.run() || fiftyOne.calls[0])return 22; // 51% nao consome
+ Fixture fullDefault;fullDefault.memory[fullDefault.g+0x48f4]=1000;fullDefault.memory[fullDefault.g+0x48f8]=1000;fullDefault.available[0]=true;
+ if(fullDefault.run() || fullDefault.calls[0])return 23; // PV cheio nao consome
+ Fixture noMax;noMax.memory[noMax.g+0x48f4]=600;noMax.memory[noMax.g+0x48f8]=0;
+ noMax.memory[noMax.g+0x48fa]=1;noMax.memory[noMax.g+0x48c4]=1;noMax.available[0]=true;
+ if(noMax.run() || noMax.calls[0])return 24; // sem PV maximo valido, vizinha nao vira maximo
  return 0;
 }
