@@ -661,6 +661,13 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         destinia::crashNoteStats(static_cast<uint32_t>(fps * 100),
                                  static_cast<uint32_t>(_peakArmMs * 100),
                                  static_cast<uint32_t>(DestiniaResidentMemoryMiB()));
+        // FPS (2026-12-12): marcador de sessao em disco e resumo da
+        // telemetria profunda sao trabalho de relatorio, nao do quadro.
+        // Rodavam a cada ~2 s na fila serial do jogo (escrita em disco +
+        // copia de ate 4096 quadros com ordenacao para percentis),
+        // disputando o orcamento de 62,5 ms. Agora vao para uma fila de
+        // fundo; o ritmo de 16 FPS e os numeros nao mudam.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
         destinia::crashUpdateSessionMarker([DestiniaCrashLogDirectory() UTF8String]);
         // Fase 5: resumo para a tela de relatorio — os mesmos numeros do
         // relatorio exportado (SAMPLE + resumo da telemetria profunda).
@@ -699,6 +706,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
                     deepText];
             });
         }
+        });
 #if DESTINIA_DIAGNOSTIC_HUD
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_controller.debugHUD refreshFPS:fps

@@ -1,6 +1,9 @@
 // ============================================================================
 // Destinia Telemetria — servidor (Google Apps Script)
-// Versão 47 — candidato para atualizar a implantação existente.
+// Versão 48 — fila de reenvio no jogo + deduplicação aqui: lote repetido
+// (mesmo batch) e amostra repetida (mesmo sample_id) não gravam de novo.
+// Para valer, o Marcio precisa colar este código no Apps Script e criar
+// uma implantação nova (ver docs/TELEMETRIA-FILA-REENVIO.md).
 // ----------------------------------------------------------------------------
 // O que este código faz: recebe os relatórios de desempenho do jogo Destinia
 // iOS (build 34) e grava as amostras numa Planilha Google, para o GPT ler.
@@ -55,21 +58,22 @@ var COLUNAS_AMOSTRAS = [
   'frame_avg_ms', 'frame_peak_ms', 'timer_late_peak_ms',
   'guest_delay_ms', 'slow_total', 'thermal', 'ram_mib',
   'ui_drops', 'ui_delay_ms', 'profiled', 'uptime_s', 'low_power',
-  'profiled_frames', 'measured_frames', 'work_over_budget_frames', 'prep_peak_ms'
+  'profiled_frames', 'measured_frames', 'work_over_budget_frames', 'prep_peak_ms',
+  'sample_id'
 ];
 
 // Colunas da aba "Travamentos" (amostras kind "stall").
 var COLUNAS_TRAVAMENTOS = [
   'recebido_em', 'session', 'batch', 'version', 'build',
   'frame', 'active_ms', 'phase', 'thermal', 'uptime_s', 'low_power',
-  'severity', 'checkpoint_pc', 'previous_guest_delay_ms'
+  'severity', 'checkpoint_pc', 'previous_guest_delay_ms', 'sample_id'
 ];
 
 var COLUNAS_QUADROS_LENTOS = [
   'recebido_em', 'session', 'batch', 'version', 'build',
   'frame', 'measured_arm_ms', 'measured_prep_ms', 'previous_gap_ms',
   'timer_late_ms', 'checkpoint_pc', 'previous_guest_delay_ms',
-  'profiled', 'uptime_s', 'low_power'
+  'profiled', 'uptime_s', 'low_power', 'sample_id'
 ];
 
 // ----------------------------------------------------------------------------
@@ -141,8 +145,9 @@ function doPost(e) {
     try {
       travou = trava.tryLock(15000);
       if (!travou) return responderJson({ ok: false, error: 'ocupado' });
-      var gravadas = gravarAmostras(idPlanilha, dados);
-      return responderJson({ ok: true, saved: gravadas, diagnostics_schema: 2 });
+      var resultado = gravarAmostras(idPlanilha, dados);
+      return responderJson({ ok: true, saved: resultado.gravadas,
+        duplicate: resultado.duplicado, diagnostics_schema: 2 });
     } finally {
       if (travou) trava.releaseLock();
     }
@@ -167,17 +172,58 @@ function gravarAmostras(idPlanilha, dados) {
     {nome: ABA_TRAVAMENTOS, colunas: COLUNAS_TRAVAMENTOS, linhas: []},
     {nome: ABA_QUADROS_LENTOS, colunas: COLUNAS_QUADROS_LENTOS, linhas: []}
   ];
+
+  // Reenvio sem duplicar: o jogo reusa o mesmo batch ate receber o ok.
+  // Se esse lote ja esta em alguma aba, a gravacao anterior deu certo e
+  // so a resposta se perdeu — confirma sem gravar de novo.
+  if (dados.batch && loteJaGravado(planilha, grupos, dados.batch)) {
+    return {gravadas: 0, duplicado: true};
+  }
+
   var prefixo = [agora, dados.session || '', dados.batch || '', dados.version || '', dados.build || ''];
+  var idsExistentes = {};
+  grupos.forEach(function(grupo) {
+    idsExistentes[grupo.nome] = sampleIdsExistentes(planilha, grupo);
+  });
   dados.samples.forEach(function(amostra) {
     if (!amostra || typeof amostra !== 'object') return;
     var grupo = grupos[amostra.kind === 'stall' ? 1 : amostra.kind === 'slow_frame' ? 2 : 0];
+    // Amostra repetida (reenvio parcial) tambem nao grava de novo.
+    if (amostra.sample_id && idsExistentes[grupo.nome][amostra.sample_id]) return;
     grupo.linhas.push(prefixo.concat(grupo.colunas.slice(5).map(function(coluna) {
       return campo(amostra, coluna);
     })));
   });
-  return grupos.reduce(function(total, grupo) {
+  var gravadas = grupos.reduce(function(total, grupo) {
     return total + (grupo.linhas.length ? anexarLinhas(planilha, grupo.nome, grupo.colunas, grupo.linhas) : 0);
   }, 0);
+  return {gravadas: gravadas, duplicado: false};
+}
+
+// O lote ja aparece na coluna batch (C) de alguma aba?
+function loteJaGravado(planilha, grupos, batch) {
+  for (var i = 0; i < grupos.length; i++) {
+    var aba = planilha.getSheetByName(grupos[i].nome);
+    if (!aba || aba.getLastRow() < 2) continue;
+    var valores = aba.getRange(2, 3, aba.getLastRow() - 1, 1).getValues();
+    for (var j = 0; j < valores.length; j++) {
+      if (String(valores[j][0]) === String(batch)) return true;
+    }
+  }
+  return false;
+}
+
+// Conjunto dos sample_id ja gravados numa aba (ultima coluna).
+function sampleIdsExistentes(planilha, grupo) {
+  var ids = {};
+  var aba = planilha.getSheetByName(grupo.nome);
+  if (!aba || aba.getLastRow() < 2) return ids;
+  var coluna = grupo.colunas.length;
+  var valores = aba.getRange(2, coluna, aba.getLastRow() - 1, 1).getValues();
+  valores.forEach(function(linha) {
+    if (linha[0]) ids[String(linha[0])] = true;
+  });
+  return ids;
 }
 
 // Anexa linhas no fim de uma aba, criando a aba e o cabeçalho se não existir.
@@ -202,6 +248,9 @@ function anexarLinhas(planilha, nomeAba, colunas, linhas) {
 // Lê um campo da amostra; se não existir, devolve vazio (não quebra a linha).
 function campo(amostra, nome) {
   var valor = amostra[nome];
+  if (nome === 'sample_id') {
+    return typeof valor === 'string' && /^[a-fA-F0-9-]{36}$/.test(valor) ? valor : '';
+  }
   return typeof valor === 'boolean' || (typeof valor === 'number' && isFinite(valor)) ? valor : '';
 }
 

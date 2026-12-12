@@ -1,5 +1,7 @@
 #import "DestiniaCloudTelemetry.h"
 #import "DestiniaBuildInfo.h"
+#import "destinia_telemetry_queue.h"
+#import <Network/Network.h>
 
 @implementation DestiniaQRScanner
 - (void)viewDidLoad {
@@ -71,96 +73,258 @@
 @end
 
 
+// Fila persistente de reenvio (pedido do Marcio em 2026-12-12): cada
+// entrada e um dicionario {id, session, queued_at, batch?, sample} gravado
+// em Documents/Destinia/telemetry-queue.json. Se o envio falhar, a entrada
+// continua em disco; quando a conexao voltar (NWPathMonitor), ou na
+// proxima abertura do jogo, tudo que ficou pendente e mandado de novo.
+// O id do lote e gravado na entrada na primeira tentativa e reusado nas
+// retentativas, para o servidor ignorar lote repetido se a resposta se
+// perder depois de gravar. Tudo roda na fila serial de telemetria, fora
+// do caminho do quadro (orcamento de 62,5 ms a 16 FPS).
 @implementation DestiniaCloudTelemetry {
     dispatch_queue_t _queue;
-    NSMutableArray<NSDictionary *> *_samples;
+    NSMutableArray<NSDictionary *> *_entries;
     NSString *_endpoint;
     NSString *_token;
     NSString *_status;
     NSString *_session;
     BOOL _inFlight;
     BOOL _supportsExtendedDiagnostics;
-    NSDate *_lastAttempt;
     NSUInteger _generation;
+    NSUInteger _consecutiveFailures;
+    NSUInteger _discardedCount;
+    NSDate *_nextRetryAt;
+    BOOL _retryScheduled;
+    nw_path_monitor_t _pathMonitor;
+    NSString *_cachedShortStatus;
+}
+- (NSString *)queueFilePath {
+    NSString *docs=NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject;
+    NSString *dir=[docs stringByAppendingPathComponent:@"Destinia"];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir stringByAppendingPathComponent:@"telemetry-queue.json"];
+}
+// So na fila de telemetria. Arquivo corrompido ou de formato antigo vira
+// fila vazia (nunca trava a abertura do jogo).
+- (void)loadQueue {
+    _entries=[NSMutableArray array];
+    NSData *data=[NSData dataWithContentsOfFile:[self queueFilePath]];
+    id parsed=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
+    if ([parsed isKindOfClass:NSArray.class]) {
+        for (id entry in (NSArray *)parsed) {
+            if ([entry isKindOfClass:NSDictionary.class] &&
+                [entry[@"sample"] isKindOfClass:NSDictionary.class] &&
+                [entry[@"id"] isKindOfClass:NSString.class]) {
+                [_entries addObject:entry];
+            }
+        }
+    }
+    [self trimQueue];
+}
+// Escrita atomica: ou grava o arquivo inteiro novo, ou o antigo continua.
+- (void)persistQueue {
+    NSData *data=[NSJSONSerialization dataWithJSONObject:_entries options:0 error:nil];
+    if (data) [data writeToFile:[self queueFilePath] atomically:YES];
+}
+- (void)trimQueue {
+    std::size_t excess=destinia_telemetry_queue::trimCount(_entries.count);
+    if (excess>0) {
+        [_entries removeObjectsInRange:NSMakeRange(0,excess)];
+        _discardedCount+=excess;
+    }
 }
 - (instancetype)init {
     if ((self=[super init])) {
         _queue=dispatch_queue_create("com.destinia.telemetry",DISPATCH_QUEUE_SERIAL);
-        _samples=[NSMutableArray array];
         _endpoint=[[NSUserDefaults standardUserDefaults] stringForKey:@"destinia.telemetry.endpoint"] ?: @"";
         _token=[[NSUserDefaults standardUserDefaults] stringForKey:@"destinia.telemetry.token"] ?: @"";
+        _supportsExtendedDiagnostics=[[NSUserDefaults standardUserDefaults] boolForKey:@"destinia.telemetry.schema2"];
         _status=@"Envio ainda nao testado.";
         _session=NSUUID.UUID.UUIDString;
-        _lastAttempt=[NSDate distantPast];
+        _cachedShortStatus=@"Nuvem: aguardando teste";
+        dispatch_async(_queue,^{
+            [self loadQueue];
+            if (self->_entries.count>0) {
+                self->_status=[NSString stringWithFormat:@"%lu relatorio(s) aguardando envio.",(unsigned long)self->_entries.count];
+            }
+            [self refreshShortStatus];
+            // Reabriu o jogo com pendencia: tenta mandar o que ficou.
+            [self maybeSend];
+        });
+        // Conexao voltou: manda tudo que estava esperando, na hora.
+        _pathMonitor=nw_path_monitor_create();
+        nw_path_monitor_set_queue(_pathMonitor,_queue);
+        nw_path_monitor_set_update_handler(_pathMonitor,^(nw_path_t path){
+            if (nw_path_get_status(path)==nw_path_status_satisfied) {
+                self->_nextRetryAt=nil;
+                [self maybeSend];
+            }
+        });
+        nw_path_monitor_start(_pathMonitor);
     }
     return self;
 }
 // Status curto para mostrar na tela sem abrir a janela de configuracao
 // (build 35, Fase 0). So pode ser chamado fora da fila interna (_queue).
+- (void)refreshShortStatus {
+    NSString *result;
+    if (!_endpoint.length || !_token.length) {
+        result=_entries.count>0
+            ? [NSString stringWithFormat:@"Nuvem: nao configurada (%lu aguardando)",(unsigned long)_entries.count]
+            : @"Nuvem: nao configurada";
+    } else if ([_status hasPrefix:@"Falha de envio"]) {
+        result=[NSString stringWithFormat:@"Nuvem: falha - %lu aguardando reenvio",(unsigned long)_entries.count];
+    } else if ([_status isEqualToString:@"Desativado."]) {
+        result=@"Nuvem: desativada";
+    } else if (_entries.count>0) {
+        result=[NSString stringWithFormat:@"Nuvem: ativa (%lu aguardando)",(unsigned long)_entries.count];
+    } else if ([_status hasPrefix:@"Ultimo envio confirmado"] ||
+               [_status hasPrefix:@"Conexao confirmada"]) {
+        result=@"Nuvem: ativa";
+    } else {
+        result=@"Nuvem: aguardando teste";
+    }
+    @synchronized (self) { _cachedShortStatus=result; }
+}
+// Status curto para mostrar na tela sem abrir a janela de configuracao
+// (build 35, Fase 0). Le o cache: nao espera a fila de telemetria.
 - (NSString *)shortCloudStatus {
-    __block NSString *result = nil;
-    dispatch_sync(_queue, ^{
-        if (!self->_endpoint.length || !self->_token.length) {
-            result = @"Nuvem: nao configurada";
-        } else if ([self->_status hasPrefix:@"Ultimo envio confirmado"] ||
-                   [self->_status hasPrefix:@"Conexao confirmada"]) {
-            result = @"Nuvem: ativa";
-        } else if ([self->_status hasPrefix:@"Falha de envio"]) {
-            result = @"Nuvem: falha - tentando de novo";
-        } else if ([self->_status isEqualToString:@"Desativado."]) {
-            result = @"Nuvem: desativada";
-        } else {
-            result = @"Nuvem: aguardando teste";
-        }
-    });
-    return result ?: @"Nuvem: nao configurada";
+    @synchronized (self) { return _cachedShortStatus ?: @"Nuvem: nao configurada"; }
 }
 - (void)enqueue:(NSDictionary *)sample {
     dispatch_async(_queue,^{
-        if (!self->_endpoint.length || !self->_token.length) return;
-        if ([sample[@"kind"] isEqual:@"slow_frame"] && !self->_supportsExtendedDiagnostics) return;
-        NSMutableDictionary *entry=[sample mutableCopy];
-        entry[@"uptime_s"]=@(NSProcessInfo.processInfo.systemUptime);
-        entry[@"low_power"]=@(NSProcessInfo.processInfo.lowPowerModeEnabled);
-        [self->_samples addObject:entry];
-        if (self->_samples.count>120) [self->_samples removeObjectAtIndex:0];
-        if (self->_samples.count>=25 && -[self->_lastAttempt timeIntervalSinceNow]>=60) [self send];
+        // Sem configuracao tambem guarda: quando o Marcio ativar a nuvem,
+        // o que ja foi medido sai junto (antes era descartado em silencio).
+        // O relatorio detalhado (slow_frame) tambem entra na fila e so sai
+        // depois que o servidor confirma diagnostics_schema 2.
+        NSMutableDictionary *entrySample=[sample mutableCopy];
+        entrySample[@"uptime_s"]=@(NSProcessInfo.processInfo.systemUptime);
+        entrySample[@"low_power"]=@(NSProcessInfo.processInfo.lowPowerModeEnabled);
+        NSString *entryId=NSUUID.UUID.UUIDString;
+        entrySample[@"sample_id"]=entryId;
+        [_entries addObject:@{@"id":entryId,@"session":_session,
+                              @"queued_at":@([NSDate date].timeIntervalSince1970),
+                              @"sample":entrySample}];
+        [self trimQueue];
+        [self persistQueue];
+        [self refreshShortStatus];
+        [self maybeSend];
     });
 }
-- (void)flush { dispatch_async(_queue,^{ if (-[self->_lastAttempt timeIntervalSinceNow]>=15) [self send]; }); }
+- (void)flush {
+    dispatch_async(_queue,^{
+        self->_nextRetryAt=nil;
+        [self send];
+    });
+}
+- (NSArray<NSDictionary *> *)eligibleEntries {
+    NSMutableArray *eligible=[NSMutableArray array];
+    for (NSDictionary *entry in _entries) {
+        const char *kind=[entry[@"sample"][@"kind"] UTF8String];
+        if (destinia_telemetry_queue::kindEligible(kind,_supportsExtendedDiagnostics)) {
+            [eligible addObject:entry];
+        }
+    }
+    return eligible;
+}
+- (void)maybeSend {
+    if (_inFlight || !_endpoint.length || !_token.length) return;
+    if (_nextRetryAt && [_nextRetryAt timeIntervalSinceNow]>0) return;
+    NSArray *eligible=[self eligibleEntries];
+    double oldestAge=0;
+    if (eligible.count>0) {
+        oldestAge=[NSDate date].timeIntervalSince1970-[eligible.firstObject[@"queued_at"] doubleValue];
+    }
+    if (destinia_telemetry_queue::shouldSendNow(eligible.count,oldestAge)) {
+        [self send];
+    } else if (eligible.count>0) {
+        // Relatorio curto nao fica preso: agenda o envio pela idade.
+        [self scheduleRetryAfter:destinia_telemetry_queue::kSendMaxAgeSeconds-oldestAge];
+    }
+}
+- (void)scheduleRetryAfter:(double)seconds {
+    if (_retryScheduled || seconds<=0) return;
+    _retryScheduled=YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(seconds*NSEC_PER_SEC)),_queue,^{
+        self->_retryScheduled=NO;
+        [self maybeSend];
+    });
+}
 - (void)send {
-    if (_inFlight || !_samples.count || !_endpoint.length || !_token.length) return;
+    if (_inFlight || !_endpoint.length || !_token.length) return;
     NSURL *url=[NSURL URLWithString:_endpoint];
     if (![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"script.google.com"] || ![url.path hasSuffix:@"/exec"]) return;
-    NSArray *batch=[_samples copy];
-    [_samples removeAllObjects];
-    NSString *batchId=NSUUID.UUID.UUIDString;
-    NSDictionary *payload=@{@"token":_token,@"version":DestiniaTelemetryVersion(),@"build":@(DestiniaBuildNumber()),@"session":_session,@"batch":batchId,@"samples":batch};
+    NSArray *eligible=[self eligibleEntries];
+    if (!eligible.count) return;
+    NSUInteger take=MIN(eligible.count,(NSUInteger)destinia_telemetry_queue::kBatchSize);
+    NSArray *batchEntries=[eligible subarrayWithRange:NSMakeRange(0,take)];
+    // Id do lote estavel: gravado nas entradas na primeira tentativa e
+    // reusado ate o servidor confirmar. Se a resposta se perder depois de
+    // gravar, o reenvio leva o mesmo lote e o servidor ignora o repetido.
+    NSString *batchId=batchEntries.firstObject[@"batch"];
+    if (![batchId isKindOfClass:NSString.class] || !batchId.length) {
+        batchId=NSUUID.UUID.UUIDString;
+        for (NSDictionary *entry in batchEntries) {
+            NSMutableDictionary *updated=[entry mutableCopy];
+            updated[@"batch"]=batchId;
+            NSUInteger index=[_entries indexOfObject:entry];
+            if (index!=NSNotFound) [_entries replaceObjectAtIndex:index withObject:updated];
+        }
+        batchEntries=[self eligibleEntries];
+        batchEntries=[batchEntries subarrayWithRange:NSMakeRange(0,take)];
+        [self persistQueue];
+    }
+    NSMutableArray *samples=[NSMutableArray arrayWithCapacity:take];
+    for (NSDictionary *entry in batchEntries) [samples addObject:entry[@"sample"]];
+    NSString *session=batchEntries.firstObject[@"session"] ?: _session;
+    NSDictionary *payload=@{@"token":_token,@"version":DestiniaTelemetryVersion(),@"build":@(DestiniaBuildNumber()),@"session":session,@"batch":batchId,@"samples":samples};
     NSData *body=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
-    if (!body) { [_samples addObjectsFromArray:batch]; return; }
+    if (!body) return;
     NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:url];
     request.HTTPMethod=@"POST";
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     request.HTTPBody=body;
     request.timeoutInterval=20;
     _inFlight=YES;
-    _lastAttempt=[NSDate date];
     NSUInteger generation=_generation;
+    NSArray *sentEntries=batchEntries;
     NSURLSessionDataTask *task=[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
         dispatch_async(self->_queue,^{
             self->_inFlight=NO;
             if (generation!=self->_generation) return;
             id parsed=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:nil]:nil;
-            BOOL ok=!error && [response isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)response).statusCode==200 && [parsed isKindOfClass:NSDictionary.class] && [parsed[@"ok"] isEqual:@YES];
+            NSInteger code=[response isKindOfClass:NSHTTPURLResponse.class]?((NSHTTPURLResponse *)response).statusCode:0;
+            BOOL ok=!error && code==200 && [parsed isKindOfClass:NSDictionary.class] && [parsed[@"ok"] isEqual:@YES];
             if (ok) {
-                self->_supportsExtendedDiagnostics=[parsed[@"diagnostics_schema"] isEqual:@2];
+                // So sai da fila o que o servidor confirmou.
+                for (NSDictionary *entry in sentEntries) [self->_entries removeObject:entry];
+                [self persistQueue];
+                self->_consecutiveFailures=0;
+                self->_nextRetryAt=nil;
+                if ([parsed[@"diagnostics_schema"] isEqual:@2] && !self->_supportsExtendedDiagnostics) {
+                    self->_supportsExtendedDiagnostics=YES;
+                    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"destinia.telemetry.schema2"];
+                }
                 self->_status=[NSString stringWithFormat:@"Ultimo envio confirmado: %@",[NSDate date]];
+                [self refreshShortStatus];
+                // Ainda tem pendencia (inclusive o que falhou antes):
+                // continua mandando ate esvaziar a fila.
+                [self send];
             } else {
-                self->_status=@"Falha de envio. Novas tentativas automaticas durante o jogo.";
-                // bounded retry buffer; older samples are discarded first
-                NSIndexSet *indexes=[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,batch.count)];
-                [self->_samples insertObjects:batch atIndexes:indexes];
-                if (self->_samples.count>120) [self->_samples removeObjectsInRange:NSMakeRange(0,self->_samples.count-120)];
+                ++self->_consecutiveFailures;
+                double wait=destinia_telemetry_queue::backoffSeconds(self->_consecutiveFailures);
+                self->_nextRetryAt=[NSDate dateWithTimeIntervalSinceNow:wait];
+                NSString *detail=error
+                    ? [NSString stringWithFormat:@"rede (codigo %ld)",(long)error.code]
+                    : code!=200
+                        ? [NSString stringWithFormat:@"HTTP %ld",(long)code]
+                        : [parsed isKindOfClass:NSDictionary.class] && parsed[@"error"]
+                            ? [NSString stringWithFormat:@"servidor recusou (%@)",parsed[@"error"]]
+                            : @"resposta inesperada";
+                self->_status=[NSString stringWithFormat:@"Falha de envio (%@). %lu relatorio(s) guardado(s); nova tentativa automatica em %.0f s ou quando a conexao voltar.",detail,(unsigned long)self->_entries.count,wait];
+                [self refreshShortStatus];
+                [self scheduleRetryAfter:wait];
             }
         });
     }];
@@ -193,13 +357,20 @@
 }
 - (NSString *)detailedStatus {
     __block NSString *result = nil;
-    dispatch_sync(_queue, ^{ result = [self->_status copy]; });
+    dispatch_sync(_queue, ^{
+        result=[NSString stringWithFormat:@"%@\nAguardando envio: %lu%@",
+            self->_status,(unsigned long)self->_entries.count,
+            self->_discardedCount>0
+                ? [NSString stringWithFormat:@" (fila cheia: %lu mais antigo(s) descartado(s))",(unsigned long)self->_discardedCount]
+                : @""];
+    });
     return result ?: @"";
 }
 - (void)disableSending {
     dispatch_async(_queue,^{
-        ++self->_generation;self->_supportsExtendedDiagnostics=NO;self->_endpoint=@"";self->_token=@"";[self->_samples removeAllObjects];self->_status=@"Desativado.";
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.endpoint"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.token"];
+        ++self->_generation;self->_supportsExtendedDiagnostics=NO;self->_endpoint=@"";self->_token=@"";[self->_entries removeAllObjects];[self persistQueue];self->_status=@"Desativado.";
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.endpoint"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.token"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.schema2"];
+        [self refreshShortStatus];
     });
 }
 - (void)testEndpoint:(NSString *)e token:(NSString *)t completion:(void (^)(BOOL ok, NSString *message))completion {
@@ -222,8 +393,13 @@
                 dispatch_async(self->_queue,^{
                     ++self->_generation;
                     self->_supportsExtendedDiagnostics=[parsed[@"diagnostics_schema"] isEqual:@2];
-                    [self->_samples removeAllObjects];self->_endpoint=e;self->_token=t;
-                    self->_lastAttempt=[NSDate distantPast];self->_status=@"Conexao confirmada; envio ativo.";
+                    [[NSUserDefaults standardUserDefaults] setBool:self->_supportsExtendedDiagnostics forKey:@"destinia.telemetry.schema2"];
+                    self->_endpoint=e;self->_token=t;
+                    self->_consecutiveFailures=0;self->_nextRetryAt=nil;
+                    self->_status=@"Conexao confirmada; envio ativo.";
+                    [self refreshShortStatus];
+                    // Manda na hora tudo que estava guardado esperando.
+                    [self send];
                     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
                     [d setObject:e forKey:@"destinia.telemetry.endpoint"];[d setObject:t forKey:@"destinia.telemetry.token"];
                 });
