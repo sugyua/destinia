@@ -65,6 +65,8 @@ jobs:
             ios/TCIProbe/elf_probe.cpp \
             ios/TCIProbe/arm_import_runtime.cpp \
             ios/TCIProbe/DestiniaSafeSave.cpp \
+            ios/TCIProbe/destinia_combat.cpp \
+            ios/TCIProbe/destinia_combat_u3.cpp \
             /tmp/destinia-sound-stub.cpp \
             /tmp/destinia-stage-tci/libunicorn-static.a \
             /tmp/destinia-stage-tci/libarm-softmmu.a \
