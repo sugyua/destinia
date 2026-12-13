@@ -39,12 +39,33 @@ jobs:
             -DUNICORN_BUILD_TESTS=OFF \
             -DUNICORN_INSTALL=OFF
           cmake --build /tmp/destinia-stage-tci --target unicorn --parallel 2
+          # Fora do Apple nao existe AVFoundation: stub mudo do SoundManager
+          # (a implementacao real e DestiniaSound.mm, so iOS). Sem isto o
+          # link quebra desde que arm_import_runtime passou a chamar o som
+          # e o SafeSaveManager.
+          cat > /tmp/destinia-sound-stub.cpp <<'EOF'
+          #include "ios/TCIProbe/DestiniaSound.h"
+          namespace destinia {
+          SoundManager &SoundManager::shared() { static SoundManager m; return m; }
+          void SoundManager::setSoundsRoot(const std::string &) {}
+          void SoundManager::setEnabled(bool) {}
+          bool SoundManager::enabled() const { return false; }
+          void SoundManager::playSound(int) {}
+          void SoundManager::setVolume(int, int) {}
+          void SoundManager::pauseAll() {}
+          void SoundManager::resumeAll() {}
+          void SoundManager::setBackgrounded(bool) {}
+          int SoundManager::currentMusicId() const { return -1; }
+          } // namespace destinia
+          EOF
           clang++ -std=c++17 -O3 -DDESTINIA_NATIVE_GFX=1 \
             -DDESTINIA_NATIVE_HEAP=1 \
-            -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
+            -I. -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
             ios/TCIProbe/probe_host_test.cpp \
             ios/TCIProbe/elf_probe.cpp \
             ios/TCIProbe/arm_import_runtime.cpp \
+            ios/TCIProbe/DestiniaSafeSave.cpp \
+            /tmp/destinia-sound-stub.cpp \
             /tmp/destinia-stage-tci/libunicorn-static.a \
             /tmp/destinia-stage-tci/libarm-softmmu.a \
             /tmp/destinia-stage-tci/libunicorn-common.a \
