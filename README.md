@@ -1,5 +1,13 @@
 # Destinia
 
+![Gameplay do Destinia: grupo de personagens numa ruína com portal roxo e diálogo do Tamur](docs/assets/gameplay-quadro-340.png)
+
+*Captura real do motor ARM32 original em execução (quadro 340 da navegação
+automatizada do workflow `ios-stage-navigation.yml`, 12/12/2026, a partir da
+`main` atual; imagem nativa de 400×240 ampliada 2× sem suavização, sem dados
+pessoais). Para gerar uma nova: rode esse workflow manualmente e use os
+quadros do artefato `Destinia-Stage-Navigation`.*
+
 ## Status atual (fonte única)
 
 Esta é a **única seção de versão/status** deste README. Ao publicar uma
