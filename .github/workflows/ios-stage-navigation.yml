@@ -2,7 +2,7 @@ name: Destinia ARM32 Stage Navigation
 
 on:
   push:
-    branches: [ios/unicorn-poc]
+    branches: [ios/unicorn-poc, muse/destinia/des-22-screenshot-readme]
     paths: [".github/workflows/ios-stage-navigation.yml"]
   workflow_dispatch:
 
