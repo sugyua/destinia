@@ -36,6 +36,8 @@ NSArray<NSString *> *DestiniaIconClose(void);
 // Frasco de pocao (build 65): vermelho = PV, azul = PM.
 NSArray<NSString *> *DestiniaIconPotionRed(void);
 NSArray<NSString *> *DestiniaIconPotionBlue(void);
+// Pergaminho de missao (build 66): rolo dourado, folha clara, tinta.
+NSArray<NSString *> *DestiniaIconScroll(void);
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as
 // janelas de menu do jogo. Sem canto arredondado.

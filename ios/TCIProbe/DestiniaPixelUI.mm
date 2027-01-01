@@ -264,6 +264,27 @@ NSArray<NSString *> *DestiniaIconPotionBlue(void) {
     return DestiniaIconPotion(@"B", @"b");
 }
 
+// Pergaminho de missao: rolos dourados em cima/baixo, folha clara
+// com linhas de tinta e selo laranja, como o icone de quest do jogo.
+NSArray<NSString *> *DestiniaIconScroll(void) {
+    return @[
+        @".GGGGGGGGGGG..",
+        @"GYYYYYYYYYYYG.",
+        @".YDDDDDDD.Y...",
+        @".Y.......Y....",
+        @".YDDDDD..Y....",
+        @".Y.......Y....",
+        @".YDDDDDD.Y....",
+        @".Y.......Y....",
+        @".YDDDD...YOO..",
+        @".Y.......YOO..",
+        @"GYYYYYYYYYYYG.",
+        @".GGGGGGGGGGG..",
+        @"..............",
+        @"..............",
+    ];
+}
+
 #pragma mark - Caixa com moldura e botao do jogo
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as

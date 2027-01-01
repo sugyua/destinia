@@ -4,6 +4,7 @@
 #include "destinia_slow_profile.h"
 #include "destinia_autogold.h"
 #include "destinia_autopotion.h"
+#include "destinia_quest_tracker.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -74,6 +75,19 @@ public:
                              int mpThreshold);
     uint64_t autoPotionUsed(int type) const {
         return autoPotion_.used[type == 1 ? 1 : 0];
+    }
+    // Build 66: rastreador de missao no HUD (visual Gamevil, igual
+    // ao espirito do PC): caixa escura com moldura dourada e
+    // pergaminho abaixo das barras PV/PM, titulo laranja da missao
+    // original ativa + objetivo/progresso em branco. So leitura da
+    // memoria (Game+0x7494 contagem, registros em Game+0x4b54),
+    // rele a cada 16 quadros e pinta o texto em cache — o quadro
+    // nao paga leitura nem formatacao. Config vem da tela MISSAO
+    // (NSUserDefaults) via destinia_game_set_questtracker.
+    bool enableQuestTracker(uint32_t imageBase, uint32_t gameAddress,
+                            uint32_t canvasAddress, std::string &error);
+    void setQuestTrackerEnabled(bool enabled) {
+        questTrackerEnabled_ = enabled;
     }
     uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
@@ -217,6 +231,8 @@ private:
     int useNativePotion(int type);
     bool loadPotionTable();
     void paintAutoPotionHud(std::vector<uint8_t> &frameBuffer);
+    void updateQuestTracker(uint32_t frameNumber);
+    void paintQuestTrackerHud(std::vector<uint8_t> &frameBuffer);
     static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapEdge(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapClear(uc_engine *, uint64_t, uint32_t, void *);
@@ -430,6 +446,15 @@ private:
     uint32_t autoPotionQuickSlot_ = 0;
     destinia_autopotion::Controller autoPotion_;
     bool autoPotionGameplay_ = false;
+    // Build 66: rastreador de missao. questLines_ e o cache pintado
+    // todo quadro; questGameplay_ vale so p/ o quadro atual.
+    uint32_t questBase_ = 0;
+    uint32_t questGame_ = 0;
+    uint32_t questCanvas_ = 0;
+    bool questTrackerEnabled_ = true;
+    bool questGameplay_ = false;
+    destinia_quest::Lines questLines_;
+    uint32_t questLastRefresh_ = 0xffffffffu;
     std::vector<uint8_t> potionTable_;
     bool potionTableTried_ = false;
     uint32_t wideImageBase_ = 0;

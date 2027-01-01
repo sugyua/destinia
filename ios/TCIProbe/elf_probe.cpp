@@ -324,6 +324,28 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha na auto-pocao: "+runtimeError);
             }
+            // Build 66: rastreador de missao no HUD (so leitura da
+            // missao original ativa). Simbolos pelo nome; Game
+            // conferido no runtime. Liga/desliga vem da tela MISSAO.
+            {
+                std::map<std::string,uint32_t> questSymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas"))
+                        questSymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                if (questSymbols.size()!=2 ||
+                    !runtime->enableQuestTracker(
+                        static_cast<uint32_t>(base),
+                        questSymbols["Game"],
+                        questSymbols["GameCanvas"],
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha no rastreador de missao: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
@@ -1293,6 +1315,14 @@ extern "C" int destinia_game_set_autopotion(
     if (!activeGame || !activeGame->runtime) return 0;
     activeGame->runtime->setAutoPotionConfig(
         enabled != 0, hpThreshold, mpThreshold);
+    return 1;
+}
+
+// Build 66: liga/desliga do rastreador (tela MISSAO/NSUserDefaults).
+// Chamado na fila do jogo, na abertura e ao fechar a tela.
+extern "C" int destinia_game_set_questtracker(int enabled) {
+    if (!activeGame || !activeGame->runtime) return 0;
+    activeGame->runtime->setQuestTrackerEnabled(enabled != 0);
     return 1;
 }
 

@@ -9,6 +9,7 @@
 #import "DestiniaScreens.h"
 #import "DestiniaSaveScreen.h"
 #import "DestiniaPotionScreen.h"
+#import "DestiniaQuestScreen.h"
 #import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -43,6 +44,7 @@ extern "C" int destinia_game_safe_save_status(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_event(char *out,size_t capacity);
 extern "C" int destinia_game_set_autopotion(
     int enabled, int hpThreshold, int mpThreshold);
+extern "C" int destinia_game_set_questtracker(int enabled);
 
 static constexpr size_t kHeight=240;
 // Build 60: largura do jogo na proporcao da tela real (altura 240,
@@ -159,6 +161,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^saveCallback)(void);
 // Build 65: abre a tela da auto-pocao (visual Gamevil). Mesma fileira.
 @property (nonatomic,copy) void (^potionCallback)(void);
+// Build 66: abre a tela do rastreador de missao. Mesma fileira.
+@property (nonatomic,copy) void (^questCallback)(void);
 // Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
 // virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
 @property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
@@ -171,6 +175,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,strong) UIButton *settingsButton;
 @property (nonatomic,strong) UIButton *saveButton;
 @property (nonatomic,strong) UIButton *potionButton;
+@property (nonatomic,strong) UIButton *questButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -238,7 +243,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.potionButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.potionButton setTitle:@"POCAO" forState:UIControlStateNormal];
     [self.potionButton addTarget:self action:@selector(requestPotion) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton]) {
+    self.questButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.questButton setTitle:@"MISSAO" forState:UIControlStateNormal];
+    [self.questButton addTarget:self action:@selector(requestQuest) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -290,6 +298,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
 - (void)requestSave { if (self.saveCallback) self.saveCallback(); }
 - (void)requestPotion { if (self.potionCallback) self.potionCallback(); }
+- (void)requestQuest { if (self.questCallback) self.questCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     DestiniaCaptureSafeArea(self.view);
@@ -318,13 +327,13 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        UIButton *rowButtons[6]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton};
-        const CGFloat rowWidths[6]={70,70,92,76,64,70};
+        UIButton *rowButtons[7]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton};
+        const CGFloat rowWidths[7]={70,70,92,76,64,70,70};
         const CGFloat rowGap=6;
         CGFloat totalWidth=-rowGap;
-        for (int i=0;i<6;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        for (int i=0;i<7;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
         CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<6;++i) {
+        for (int i=0;i<7;++i) {
             if (rowButtons[i].hidden) continue;
             rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
             x+=rowWidths[i]+rowGap;
@@ -1055,7 +1064,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 // Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
@@ -1185,6 +1194,33 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         DestiniaPotionScreen *s=weakScreen;
         if (!owner || !s) return;
         [owner applyAutoPotionConfig];
+        [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
+}
+
+// Build 66: tela do rastreador de missao. Mesmo encadeamento da
+// auto-pocao (jogo pausado enquanto aberta); a config gravada e
+// aplicada no runtime na fila do jogo a cada mudanca e ao fechar.
+- (void)applyQuestTrackerConfig {
+    BOOL enabled=DestiniaQuestTrackerLoadEnabled();
+    dispatch_async(_gameQueue,^{
+        destinia_game_set_questtracker(enabled?1:0);
+    });
+}
+- (void)openQuestScreenFrom:(UIViewController *)from {
+    DestiniaQuestScreen *screen=[DestiniaQuestScreen new];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaQuestScreen *weakScreen=screen;
+    screen.changedHandler=^{
+        AppDelegate *owner=weakSelf;
+        if (owner) [owner applyQuestTrackerConfig];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaQuestScreen *s=weakScreen;
+        if (!owner || !s) return;
+        [owner applyQuestTrackerConfig];
         [owner closeNativeScreen:s];
     };
     [self presentNativeScreen:screen from:from];
@@ -1459,6 +1495,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         if (!owner) return;
         [owner openPotionScreenFrom:owner->_controller];
     };
+    _controller.questCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openQuestScreenFrom:owner->_controller];
+    };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
@@ -1540,6 +1581,10 @@ static BOOL DestiniaNativeScreensEnabled(void) {
                 destinia_game_set_autopotion(
                     potionEnabled?1:0,(int)potionHp,(int)potionMp);
             }
+            // Build 66: rastreador de missao salvo (padrao ligado)
+            // aplicado antes do primeiro quadro.
+            destinia_game_set_questtracker(
+                DestiniaQuestTrackerLoadEnabled()?1:0);
             char symbolMap[2048]={};
             if (destinia_game_stall_symbol_map(symbolMap,sizeof(symbolMap))) {
                 NSString *checkpointText=[NSString stringWithUTF8String:symbolMap];

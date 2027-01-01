@@ -1137,6 +1137,85 @@ void ArmImportRuntime::paintAutoPotionHud(
                        autoPotion_.noticeType);
 }
 
+// Build 66: rastreador de missao. So leitura: contagem de missoes
+// ativas (Game+0x7494, u16) e o primeiro registro valido do array
+// (Game+0x4b54, passo 176; layout mapeado na desmontagem u5).
+// Nao escreve na memoria nem no save. Fora de gameplay (canvas,
+// modo Game+0x4854, Game+0x4866 — mesmo gate do autoloot e da
+// auto-pocao) a caixa some; a releitura e 1x a cada 16 quadros e
+// a pintura usa o cache, entao o custo por quadro e so a caixa.
+bool ArmImportRuntime::enableQuestTracker(
+    uint32_t imageBase, uint32_t gameAddress, uint32_t canvasAddress,
+    std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress) {
+        error = "Rastreador de missao: simbolos Game/GameCanvas "
+                "ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Rastreador de missao: layout ARM incompativel (Game)";
+        return false;
+    }
+    questBase_ = imageBase;
+    questGame_ = gameAddress;
+    questCanvas_ = canvasAddress;
+    return true;
+}
+
+void ArmImportRuntime::updateQuestTracker(uint32_t frameNumber) {
+    questGameplay_ = false;
+    if (!questGame_ || !questTrackerEnabled_) return;
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    if (!readBytes(questBase_ + 0x44240u, &canvasPtr, 4) ||
+        !readBytes(canvasPtr, &canvas, 4) || canvas != questCanvas_ ||
+        !readBytes(questGame_ + 0x4854u, &mode, 2) || mode != 0 ||
+        !readBytes(questGame_ + 0x4866u, &busy, 2) || busy != 0) {
+        // Fora de gameplay: forca releitura no 1o quadro de volta
+        // (revisao Codex: nada de missao velha por ate 1 s).
+        questLastRefresh_ = 0xffffffffu;
+        return;
+    }
+    questGameplay_ = true;
+    if (questLastRefresh_ != 0xffffffffu &&
+        frameNumber >= questLastRefresh_ &&
+        frameNumber - questLastRefresh_ <
+            static_cast<uint32_t>(destinia_quest::kRefreshFrames))
+        return; // cache fresco (com ou sem missao): so pinta
+    questLastRefresh_ = frameNumber;
+    uint16_t count = 0;
+    if (!readBytes(questGame_ + destinia_quest::kActiveCountOffset,
+                   &count, 2) ||
+        count > destinia_quest::kMaxSlots) {
+        questLines_ = destinia_quest::Lines{};
+        return;
+    }
+    destinia_quest::Lines found;
+    for (uint16_t slot = 0; slot < count; ++slot) {
+        std::array<uint8_t, destinia_quest::kRecordStep> record{};
+        if (!readBytes(questGame_ +
+                           destinia_quest::kRecordBaseOffset +
+                           slot * destinia_quest::kRecordStep,
+                       record.data(),
+                       static_cast<uint32_t>(record.size())))
+            break;
+        found = destinia_quest::linesFromRecord(record.data());
+        if (found.valid) break;
+    }
+    questLines_ = found;
+}
+
+void ArmImportRuntime::paintQuestTrackerHud(
+    std::vector<uint8_t> &frameBuffer) {
+    if (!questTrackerEnabled_ || !questGameplay_) return;
+    if (frameBuffer.size() !=
+        static_cast<size_t>(screenWidth_) * 240u * 2u)
+        return;
+    destinia_quest::paintTracker565(
+        frameBuffer.data(), static_cast<int>(screenWidth_), 240,
+        questLines_);
+}
+
 bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,
                                      int32_t &mapTilesW,
                                      int32_t &mapTilesH) {
@@ -3633,6 +3712,9 @@ bool ArmImportRuntime::runGameFrame(
     frameBuffer=arrays_[screenArray_];
     // Build 65: indicador/aviso da auto-pocao sobre o quadro pronto.
     paintAutoPotionHud(frameBuffer);
+    // Build 66: caixa da missao sobre o quadro pronto (cache).
+    updateQuestTracker(frameNumber);
+    paintQuestTrackerHud(frameBuffer);
     if (frameBuffer.size()!=kFrameBytes) {
         error="jniRun: framebuffer RGB565 inesperado";
         return false;
