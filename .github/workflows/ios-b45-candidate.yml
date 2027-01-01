@@ -1,7 +1,7 @@
-name: Destinia iOS Build 63 (scene lifecycle + SLOW_LOAD + autogold 62 + safe area 61 + viewport larga 60 + simpleClip 59)
+name: Destinia iOS Build 64 (backup/exportar save Gamevil + scene lifecycle 63 + SLOW_LOAD + autogold 62)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx, muse/destinia/build-58-slow-profile, muse/destinia/build-59-simpleclip, muse/destinia/build-60-viewport, muse/destinia/build-61-safe-area, muse/destinia/build-62-autogold-ouro, muse/destinia/build-63-scene-slow]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx, muse/destinia/build-58-slow-profile, muse/destinia/build-59-simpleclip, muse/destinia/build-60-viewport, muse/destinia/build-61-safe-area, muse/destinia/build-62-autogold-ouro, muse/destinia/build-63-scene-slow, muse/destinia/build-64-save-backup]
     paths:
       - 'ios/TCIProbe/**'
       - 'ios/telemetry/**'
@@ -615,6 +615,13 @@ jobs:
           test "$(find "$STAGE" -maxdepth 1 -name 'bg*.mp3' | wc -l)" -eq 8
           du -sh "$STAGE"
 
+      - name: Backup/exportar/importar save (build 64)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_save_backup_test.cpp ios/TCIProbe/DestiniaSafeSave.cpp -o /tmp/destinia-save-backup-test
+          /tmp/destinia-save-backup-test
+          echo "Backup do save: snapshot/exportar/importar/restaurar com validacao e rollback OK"
+
       - name: Build TCIProbe IPA
         run: |
           set -eux
@@ -666,6 +673,7 @@ jobs:
             ios/TCIProbe/DestiniaSound.mm \
             ios/TCIProbe/DestiniaSafeSave.cpp \
             ios/TCIProbe/DestiniaScreens.mm \
+            ios/TCIProbe/DestiniaSaveScreen.mm \
             ios/TCIProbe/DestiniaCloudTelemetry.mm \
             ios/TCIProbe/DestiniaBridge.mm \
             ios/TCIProbe/DestiniaCrashLog.cpp \
@@ -679,6 +687,8 @@ jobs:
             -framework CoreGraphics \
             -framework GameController \
             -framework Network \
+            -framework UniformTypeIdentifiers \
+            -framework QuartzCore \
             -lm -lpthread \
             -o "$APP/TCIProbe"
 
@@ -698,9 +708,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.63</string>
+            <string>0.5.7.64</string>
             <key>CFBundleVersion</key>
-            <string>63</string>
+            <string>64</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>

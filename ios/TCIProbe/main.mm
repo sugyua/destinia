@@ -7,6 +7,7 @@
 #import "DestiniaControllerBridge.h"
 #include "DestiniaSound.h"
 #import "DestiniaScreens.h"
+#import "DestiniaSaveScreen.h"
 #import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -150,6 +151,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^profileCallback)(void);
 @property (nonatomic,copy) void (^reportCallback)(void);
 @property (nonatomic,copy) void (^settingsCallback)(void);
+// Build 64: abre a tela de backup do save (visual Gamevil). Entra na
+// mesma fileira de diagnostico, sem botao flutuante novo.
+@property (nonatomic,copy) void (^saveCallback)(void);
 // Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
 // virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
 @property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
@@ -160,6 +164,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 // (so aparece quando o diagnostico local esta ligado) e tambem e alcancado
 // pela tela de telemetria — nenhum botao novo sempre visivel foi criado.
 @property (nonatomic,strong) UIButton *settingsButton;
+@property (nonatomic,strong) UIButton *saveButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -221,7 +226,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.settingsButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.settingsButton setTitle:@"AJUSTES" forState:UIControlStateNormal];
     [self.settingsButton addTarget:self action:@selector(requestSettings) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton]) {
+    self.saveButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.saveButton setTitle:@"SAVE" forState:UIControlStateNormal];
+    [self.saveButton addTarget:self action:@selector(requestSave) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -271,6 +279,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)toggleMetrics { if (self.metricsCallback) self.metricsCallback(); }
 - (void)requestProfile { if (self.profileCallback) self.profileCallback(); }
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
+- (void)requestSave { if (self.saveCallback) self.saveCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     DestiniaCaptureSafeArea(self.view);
@@ -299,13 +308,13 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        UIButton *rowButtons[4]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton};
-        const CGFloat rowWidths[4]={70,70,92,76};
+        UIButton *rowButtons[5]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton};
+        const CGFloat rowWidths[5]={70,70,92,76,64};
         const CGFloat rowGap=6;
         CGFloat totalWidth=-rowGap;
-        for (int i=0;i<4;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        for (int i=0;i<5;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
         CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<4;++i) {
+        for (int i=0;i<5;++i) {
             if (rowButtons[i].hidden) continue;
             rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
             x+=rowWidths[i]+rowGap;
@@ -1036,7 +1045,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 // Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
@@ -1125,6 +1134,21 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     [self presentNativeScreen:screen from:from];
 }
 
+
+// Build 64: tela de backup do save. Mesmo encadeamento das telas da
+// Fase 5 (jogo pausado enquanto aberta). Funciona mesmo com as telas
+// nativas desligadas no ajuste: backup nao e telemetria.
+- (void)openSaveScreenFrom:(UIViewController *)from {
+    DestiniaSaveScreen *screen=[DestiniaSaveScreen new];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaSaveScreen *weakScreen=screen;
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaSaveScreen *s=weakScreen;
+        if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
+}
 
 // Build 51: ordens da ponte (lista branca em DestiniaBridge). Roda na
 // fila da ponte: so atomicos, log com mutex e despachos; nada aqui toca
@@ -1385,6 +1409,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         // dentro dela, com o mesmo texto de antes.
         [owner openPerformanceScreenFrom:owner->_controller];
     };
+    _controller.saveCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openSaveScreenFrom:owner->_controller];
+    };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
@@ -1427,6 +1456,10 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         DestiniaCapturedInsets.right,DestiniaCapturedInsets.bottom,
         DestiniaCapturedBounds.width,DestiniaCapturedBounds.height]];
     [self startFreezeMonitor];
+    // Build 64: snapshot automatico do save na abertura (no maximo um
+    // a cada 6 h, ultimos 5). Fora da thread principal, sem travar o
+    // jogo; a rotacao por escrita da Fase 3 continua igual.
+    DestiniaSaveAutoSnapshotOnLaunch();
     _controller.touchCallback = sendTouchAction;
     DestiniaGameControllerBridge::instance().setViewportWidth(
         static_cast<CGFloat>(DestiniaGameWidth()));
