@@ -118,6 +118,7 @@ UIImage *DestiniaPixelIcon(NSArray<NSString *> *rows, NSInteger scale) {
         @"B": DestiniaPotionBlue(),
         @"b": [UIColor colorWithRed:0.10 green:0.25 blue:0.55 alpha:1],
         @"Y": [UIColor colorWithRed:0.98 green:0.85 blue:0.35 alpha:1],
+        @"P": [UIColor colorWithRed:0.56 green:0.28 blue:0.78 alpha:1],
     };
     for (NSUInteger y = 0; y < h; ++y) {
         for (NSUInteger x = 0; x < rows[y].length; ++x) {
@@ -282,6 +283,27 @@ NSArray<NSString *> *DestiniaIconScroll(void) {
         @".GGGGGGGGGGG..",
         @"..............",
         @"..............",
+    ];
+}
+
+// Portal (build 67, desenho do Codex pelo Maestro): anel dourado com
+// vortice roxo/azul e brilho branco, paleta original.
+NSArray<NSString *> *DestiniaIconPortal(void) {
+    return @[
+        @"......W.......",
+        @"....GGYWGG....",
+        @"...GYPPPPYG...",
+        @"..GYPPbbPPYG..",
+        @"..GPPbBWbPPG..",
+        @".OGPbBPbbPbGO.",
+        @".OGPbbPPbPbGO.",
+        @".OGPbPbbBPbGO.",
+        @".OGPbbBWbPbGO.",
+        @"..GPPbbbPPYG..",
+        @"..OGYPPPPYG...",
+        @"...OGYYYYG....",
+        @"....DGGGGD....",
+        @"..DGGGDDGGGD.."
     ];
 }
 

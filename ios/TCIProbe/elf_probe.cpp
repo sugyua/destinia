@@ -346,6 +346,41 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha no rastreador de missao: "+runtimeError);
             }
+            // Build 67: teleporte (cidades gratis + chefes com o
+            // custo do PC) pelo Map_loadData original e ouro via
+            // getMyGold/setMyGold. Simbolos pelo nome; os tres do
+            // teleporte ausentes desligam so o recurso (a tela
+            // avisa), Game/GameCanvas continuam obrigatorios.
+            {
+                std::map<std::string,uint32_t> teleportSymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas" ||
+                         image.names[i]=="Map_loadData" ||
+                         image.names[i]=="getMyGold" ||
+                         image.names[i]=="setMyGold"))
+                        teleportSymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                auto symbolOrZero=[&](const char *name)->uint32_t{
+                    const auto it=teleportSymbols.find(name);
+                    return it==teleportSymbols.end()?0:it->second;
+                };
+                if (!teleportSymbols.count("Game") ||
+                    !teleportSymbols.count("GameCanvas") ||
+                    !runtime->enableTeleport(
+                        static_cast<uint32_t>(base),
+                        teleportSymbols["Game"],
+                        teleportSymbols["GameCanvas"],
+                        symbolOrZero("Map_loadData"),
+                        symbolOrZero("getMyGold"),
+                        symbolOrZero("setMyGold"),
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha no teleporte: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
@@ -1323,6 +1358,27 @@ extern "C" int destinia_game_set_autopotion(
 extern "C" int destinia_game_set_questtracker(int enabled) {
     if (!activeGame || !activeGame->runtime) return 0;
     activeGame->runtime->setQuestTrackerEnabled(enabled != 0);
+    return 1;
+}
+
+// Build 67: estado p/ a tela TELEPORTE (area/mapa atuais e ouro).
+// Chamado na fila do jogo antes de apresentar a tela. Devolve 1 se
+// o teleporte esta disponivel (simbolos presentes), 0 se nao.
+extern "C" int destinia_game_teleport_state(
+    int *area, int *map, int *gold) {
+    if (!activeGame || !activeGame->runtime || !area || !map ||
+        !gold)
+        return 0;
+    activeGame->runtime->teleportState(*area, *map, *gold);
+    return activeGame->runtime->teleportAvailable() ? 1 : 0;
+}
+
+// Build 67: pede o teleporte p/ o destino (indice da tabela em
+// destinia_teleport.h). Executa entre quadros, com as travas
+// conferidas de novo na hora; o aviso no HUD mostra o resultado.
+extern "C" int destinia_game_teleport_request(int index) {
+    if (!activeGame || !activeGame->runtime) return 0;
+    activeGame->runtime->requestTeleport(index);
     return 1;
 }
 

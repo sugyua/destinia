@@ -1216,6 +1216,159 @@ void ArmImportRuntime::paintQuestTrackerHud(
         questLines_);
 }
 
+// Build 67: teleporte (cidades gratis + chefes com custo do PC),
+// executado entre quadros pelo caminho original Map_loadData, igual
+// ao Mago dos Bosses do PC (host/main.cpp: teleport = Map_loadData,
+// getGold/setGold = getMyGold/setMyGold). Restricoes: so de cidade
+// segura (area 0, mapas 61-65) e em gameplay de verdade (canvas,
+// modo Game+0x4854, Game+0x4866 — mesmo gate do autoloot e da
+// auto-pocao), vivo; qualquer bloqueio cancela sem cobrar e avisa
+// no HUD. Ouro cobrado so depois do Map_loadData retornar certo,
+// com conferencia do saldo; se a cobranca nao conferir, avisa sem
+// desfazer o teleporte (o jogo ja trocou de mapa). Nada escreve no
+// save: quem grava posicao/ouro e o codigo original.
+bool ArmImportRuntime::enableTeleport(
+    uint32_t imageBase, uint32_t gameAddress, uint32_t canvasAddress,
+    uint32_t mapLoadDataAddress, uint32_t getGoldAddress,
+    uint32_t setGoldAddress, std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress) {
+        error = "Teleporte: simbolos Game/GameCanvas ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Teleporte: layout ARM incompativel (Game)";
+        return false;
+    }
+    teleportBase_ = imageBase;
+    teleportGame_ = gameAddress;
+    teleportCanvas_ = canvasAddress;
+    // Map_loadData/getMyGold/setMyGold ausentes nao derrubam o jogo:
+    // teleportAvailable() fica falso e a tela avisa indisponivel.
+    teleportLoad_ = mapLoadDataAddress;
+    teleportGetGold_ = getGoldAddress;
+    teleportSetGold_ = setGoldAddress;
+    return true;
+}
+
+bool ArmImportRuntime::invokeArm(uint32_t address, uint32_t a0,
+                                 uint32_t a1, uint32_t a2,
+                                 uint32_t &result) {
+    if (!address) return false;
+    lastError_.clear();
+    const bool configured =
+        writeReg(UC_ARM_REG_R0, a0) && writeReg(UC_ARM_REG_R1, a1) &&
+        writeReg(UC_ARM_REG_R2, a2) && writeReg(UC_ARM_REG_R3, 0) &&
+        writeReg(UC_ARM_REG_SP, 0x7f01ffc0) &&
+        writeReg(UC_ARM_REG_LR, kReturn);
+    if (!configured) return false;
+    // Carregar mapa descomprime recursos: teto folgado de 30 s,
+    // igual ao espirito do jniRun (60 s); no quadro normal nada
+    // disso roda.
+    const uc_err e =
+        uc_emu_start(uc_, address, kReturn, 30000000, 0);
+    uint32_t pc = 0;
+    if (e != UC_ERR_OK || !lastError_.empty() ||
+        !readReg(UC_ARM_REG_PC, pc) || pc != kReturn)
+        return false;
+    return readReg(UC_ARM_REG_R0, result);
+}
+
+void ArmImportRuntime::teleportState(int &area, int &map, int &gold) {
+    area = -1;
+    map = -1;
+    gold = -1;
+    if (!teleportGame_) return;
+    uint16_t currentArea = 0, currentMap = 0;
+    if (readBytes(teleportGame_ + 0x4870u, &currentArea, 2) &&
+        readBytes(teleportGame_ + 0x4872u, &currentMap, 2)) {
+        area = currentArea;
+        map = currentMap;
+    }
+    uint32_t balance = 0;
+    if (invokeArm(teleportGetGold_, 0, 0, 0, balance) &&
+        balance <= 0x7fffffffu)
+        gold = static_cast<int>(balance);
+}
+
+void ArmImportRuntime::updateTeleport() {
+    teleportNotice_.tick();
+    teleportGameplay_ = false;
+    if (!teleportGame_) return;
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    const bool gameplay =
+        readBytes(teleportBase_ + 0x44240u, &canvasPtr, 4) &&
+        readBytes(canvasPtr, &canvas, 4) &&
+        canvas == teleportCanvas_ &&
+        readBytes(teleportGame_ + 0x4854u, &mode, 2) && mode == 0 &&
+        readBytes(teleportGame_ + 0x4866u, &busy, 2) && busy == 0;
+    teleportGameplay_ = gameplay;
+    if (teleportPending_ < 0) return;
+    const int index = teleportPending_;
+    teleportPending_ = -1;
+    auto fail = [this](const char *text) {
+        teleportNotice_.startText(text, false);
+    };
+    if (!teleportAvailable()) {
+        fail("TELEPORTE INDISPONIVEL");
+        return;
+    }
+    if (!gameplay) {
+        fail("TELEPORTE: AGUARDE O JOGO");
+        return;
+    }
+    int16_t curHp = 0;
+    if (!readBytes(teleportGame_ + 0x48f4u, &curHp, 2) || curHp <= 0) {
+        fail("TELEPORTE: PERSONAGEM MORTO");
+        return;
+    }
+    int area = -1, map = -1, gold = -1;
+    teleportState(area, map, gold);
+    const destinia_teleport::State state{area, map, gold, true};
+    const destinia_teleport::Reason reason =
+        destinia_teleport::canTeleport(state, index);
+    if (reason != destinia_teleport::Reason::ok) {
+        fail(destinia_teleport::reasonText(reason));
+        return;
+    }
+    const destinia_teleport::Destination *dest =
+        destinia_teleport::destinationAt(index);
+    uint32_t ignored = 0;
+    if (!invokeArm(teleportLoad_,
+                   static_cast<uint32_t>(dest->area),
+                   static_cast<uint32_t>(dest->map),
+                   static_cast<uint32_t>(dest->entry), ignored)) {
+        fail("TELEPORTE FALHOU");
+        return;
+    }
+    ++teleportCount_;
+    if (dest->cost > 0) {
+        uint32_t after = 0;
+        const bool charged =
+            invokeArm(teleportSetGold_,
+                      static_cast<uint32_t>(gold - dest->cost), 0, 0,
+                      ignored) &&
+            invokeArm(teleportGetGold_, 0, 0, 0, after) &&
+            after == static_cast<uint32_t>(gold - dest->cost);
+        if (!charged) {
+            fail("TELEPORTE OK - COBRANCA FALHOU");
+            return;
+        }
+    }
+    teleportNotice_.start(index, true);
+}
+
+void ArmImportRuntime::paintTeleportHud(
+    std::vector<uint8_t> &frameBuffer) {
+    if (!teleportGameplay_ || teleportNotice_.frames <= 0) return;
+    if (frameBuffer.size() !=
+        static_cast<size_t>(screenWidth_) * 240u * 2u)
+        return;
+    destinia_teleport::paintNotice(
+        frameBuffer.data(), frameBuffer.size(),
+        static_cast<int>(screenWidth_), 240, teleportNotice_);
+}
+
 bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,
                                      int32_t &mapTilesW,
                                      int32_t &mapTilesH) {
@@ -3639,6 +3792,9 @@ bool ArmImportRuntime::runGameFrame(
     frameLastAsset_.clear();
     frameInflateNative0_ = nativeInflateCalls_;
     frameInflateFallback0_ = nativeInflateFallbacks_;
+    // Build 67: teleporte pendente antes do quadro (o mapa novo ja
+    // entra neste quadro); bloqueio/falha so avisa, nunca derruba.
+    updateTeleport();
     // Build 65: auto-pocao antes do quadro (a cura gradual do jogo
     // ja entra neste quadro); fora de gameplay nao gasta nada.
     if (!updateAutoPotion(error)) return false;
@@ -3715,6 +3871,8 @@ bool ArmImportRuntime::runGameFrame(
     // Build 66: caixa da missao sobre o quadro pronto (cache).
     updateQuestTracker(frameNumber);
     paintQuestTrackerHud(frameBuffer);
+    // Build 67: aviso do teleporte sobre o quadro pronto.
+    paintTeleportHud(frameBuffer);
     if (frameBuffer.size()!=kFrameBytes) {
         error="jniRun: framebuffer RGB565 inesperado";
         return false;

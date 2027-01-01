@@ -5,6 +5,7 @@
 #include "destinia_autogold.h"
 #include "destinia_autopotion.h"
 #include "destinia_quest_tracker.h"
+#include "destinia_teleport.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -89,6 +90,31 @@ public:
     void setQuestTrackerEnabled(bool enabled) {
         questTrackerEnabled_ = enabled;
     }
+    // Build 67: teleporte no espirito do PC (Mago dos Bosses nas 5
+    // cidades seguras, common/boss_rush_ui.h): destinos = 5 cidades
+    // gratis + 10 chefes com o custo do PC, pelo caminho original
+    // Map_loadData(area, mapa, 1) e ouro via getMyGold/setMyGold.
+    // So executa estando numa cidade segura e em gameplay (gate
+    // igual autoloot/auto-pocao: canvas, Game+0x4854, Game+0x4866),
+    // entre quadros, na fila do jogo; ouro so e cobrado depois do
+    // Map_loadData dar certo e conferido. Simbolo ausente desliga
+    // so o teleporte (tela avisa), nunca o jogo. A tela TELEPORTE
+    // (fileira existente) le o estado e pede o indice; o aviso
+    // pixelado no HUD confirma o resultado.
+    bool enableTeleport(uint32_t imageBase, uint32_t gameAddress,
+                        uint32_t canvasAddress,
+                        uint32_t mapLoadDataAddress,
+                        uint32_t getGoldAddress,
+                        uint32_t setGoldAddress, std::string &error);
+    bool teleportAvailable() const {
+        return teleportLoad_ && teleportGetGold_ && teleportSetGold_;
+    }
+    // Estado p/ a tela (fila do jogo, entre quadros): area/mapa
+    // atuais (Game+0x4870/0x4872, igual ao boss_mage_runtime do PC)
+    // e ouro via getMyGold (-1 se nao deu p/ ler).
+    void teleportState(int &area, int &map, int &gold);
+    void requestTeleport(int index) { teleportPending_ = index; }
+    uint64_t teleportCount() const { return teleportCount_; }
     uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
@@ -233,6 +259,12 @@ private:
     void paintAutoPotionHud(std::vector<uint8_t> &frameBuffer);
     void updateQuestTracker(uint32_t frameNumber);
     void paintQuestTrackerHud(std::vector<uint8_t> &frameBuffer);
+    // Build 67: executa o teleporte pendente antes do quadro e
+    // pinta o aviso sobre o quadro pronto (poucos pixels).
+    void updateTeleport();
+    void paintTeleportHud(std::vector<uint8_t> &frameBuffer);
+    bool invokeArm(uint32_t address, uint32_t a0, uint32_t a1,
+                   uint32_t a2, uint32_t &result);
     static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapEdge(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapClear(uc_engine *, uint64_t, uint32_t, void *);
@@ -455,6 +487,18 @@ private:
     bool questGameplay_ = false;
     destinia_quest::Lines questLines_;
     uint32_t questLastRefresh_ = 0xffffffffu;
+    // Build 67: teleporte. teleportPending_ >= 0 so entre o
+    // CONFIRMAR da tela e o proximo quadro; o aviso fica 90 quadros.
+    uint32_t teleportBase_ = 0;
+    uint32_t teleportGame_ = 0;
+    uint32_t teleportCanvas_ = 0;
+    uint32_t teleportLoad_ = 0;
+    uint32_t teleportGetGold_ = 0;
+    uint32_t teleportSetGold_ = 0;
+    int teleportPending_ = -1;
+    bool teleportGameplay_ = false;
+    destinia_teleport::Notice teleportNotice_;
+    uint64_t teleportCount_ = 0;
     std::vector<uint8_t> potionTable_;
     bool potionTableTried_ = false;
     uint32_t wideImageBase_ = 0;
