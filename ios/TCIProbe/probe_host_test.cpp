@@ -3,6 +3,7 @@
 #include <vector>
 #include <fstream>
 #include <cstdint>
+#include <cstdlib>
 
 extern "C" int destinia_game_open(
     const char *path, char *out, size_t capacity,
@@ -22,7 +23,15 @@ int main(int argc, char **argv) {
     }
 
     char output[2048] = {};
-    std::vector<uint8_t> frame(400u*240u*2u,0);
+    // Build 60: DESTINIA_SCREEN_W>400 testa a viewport larga
+    // (zoom out sem barras pretas); padrao segue 400x240.
+    unsigned screenW=400;
+    if (const char *env=std::getenv("DESTINIA_SCREEN_W")) {
+        const long requested=std::strtol(env,nullptr,10);
+        if (requested>=400 && requested<=640)
+            screenW=static_cast<unsigned>(requested);
+    }
+    std::vector<uint8_t> frame(screenW*240u*2u,0);
     const int ok = destinia_game_open(
         argv[1], output, sizeof(output), frame.data(), frame.size());
     std::printf("=== TESTE AUTOMATICO DO CARREGADOR ARM32 ===\n%s\n", output);
@@ -70,7 +79,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr,"FALHOU: nao foi possivel salvar imagem.\n");
         return 1;
     }
-    ppm << "P6\n400 240\n255\n";
+    ppm << "P6\n" << screenW << " 240\n255\n";
     for (size_t i=0;i<frame.size();i+=2) {
         const uint16_t rgb=uint16_t(frame[i]) |
             (uint16_t(frame[i+1]) << 8);
@@ -95,8 +104,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     std::printf("Quadro persistente: OK, espera=%u ms\n",waitMs);
-    if (!destinia_game_touch(200,120,0,message,sizeof(message)) ||
-        !destinia_game_touch(200,120,1,message,sizeof(message))) {
+    if (!destinia_game_touch(screenW/2,120,0,message,sizeof(message)) ||
+        !destinia_game_touch(screenW/2,120,1,message,sizeof(message))) {
         std::fprintf(stderr,"FALHOU: toque no jogo: %s\n",message);
         destinia_game_close();
         return 1;

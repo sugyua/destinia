@@ -37,6 +37,7 @@ struct ActiveGame {
     uint32_t frameAddress=0;
     uint32_t touchAddress=0;
     uint32_t nextFrame=0;
+    uint32_t screenWidth=400;
     bool profilePending=false;
     std::vector<std::pair<uint32_t,std::string>> exports;
     ~ActiveGame() {
@@ -50,10 +51,23 @@ std::unique_ptr<ActiveGame> activeGame;
 
 static int destinia_probe_impl(
     const char *path, char *out, size_t capacity,
-    uint8_t *frameOut, size_t frameCapacity, bool retainGame) {
+    uint8_t *frameOut, size_t frameCapacity, bool retainGame,
+    uint32_t screenWidth=0) {
 
     if (!path || !out || capacity == 0) return 0;
-    constexpr size_t kFrameBytes=400u*240u*2u;
+    // Build 60: largura da viewport (400 original; >400 = zoom out
+    // sem barras pretas, igual ao host_zoom do PC). Sem largura
+    // explicita, DESTINIA_SCREEN_W permite o teste no host/CI.
+    if (!screenWidth) {
+        screenWidth=400;
+        if (const char *env=std::getenv("DESTINIA_SCREEN_W")) {
+            const long requested=std::strtol(env,nullptr,10);
+            if (requested>=400 && requested<=640)
+                screenWidth=static_cast<uint32_t>(requested);
+        }
+    }
+    const size_t kFrameBytes=
+        static_cast<size_t>(screenWidth)*240u*2u;
     if (frameOut && frameCapacity < kFrameBytes) {
         std::snprintf(out,capacity,"FRAME FALHOU\nBuffer pequeno");
         return 0;
@@ -209,6 +223,29 @@ static int destinia_probe_impl(
                 !runtime->selfTest(runtimeError)) {
                 throw std::runtime_error(
                     "Falha no teste de imports ARM32: " + runtimeError);
+            }
+            // Build 60: viewport larga. Simbolos conferidos antes de
+            // instalar qualquer hook de camera/mapa: layout diferente
+            // do APK 1.0.6 verificado no PC recusa com erro claro.
+            runtime->setScreenWidth(screenWidth);
+            if (runtime->screenWidth()>400) {
+                const std::map<std::string,uint32_t> expected={
+                    {"Game",0x77ee0u},{"curMapData",0x80b18u},
+                    {"Map_drawBuff",0x19309u}};
+                std::map<std::string,uint32_t> found;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        expected.count(image.names[i]))
+                        found[image.names[i]]=image.symbols[i].value;
+                }
+                if (found!=expected)
+                    throw std::runtime_error(
+                        "Viewport larga: layout ARM incompativel "
+                        "(Game/curMapData/Map_drawBuff)");
+                if (!runtime->enableWideViewport(
+                        static_cast<uint32_t>(base),runtimeError))
+                    throw std::runtime_error(
+                        "Falha na viewport larga: "+runtimeError);
             }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
@@ -543,7 +580,7 @@ static int destinia_probe_impl(
                     unsigned frameId=0,x=0,y=0;
                     if (std::sscanf(event.c_str(),"%u,%u,%u",
                                     &frameId,&x,&y)!=3 ||
-                        frameId>=targetFrames || x>=400 || y>=240)
+                        frameId>=targetFrames || x>=screenWidth || y>=240)
                         throw std::runtime_error("Toque de teste invalido: "+event);
                     scriptedTouches.emplace(
                         frameId,std::make_pair(x,y));
@@ -670,7 +707,7 @@ static int destinia_probe_impl(
                     if (!capture)
                         throw std::runtime_error(
                             "Falha ao criar captura de fase");
-                    capture<<"P6\n400 240\n255\n";
+                    capture<<"P6\n"<<screenWidth<<" 240\n255\n";
                     for (size_t at=0;at+1<pixels.size();at+=2) {
                         const uint16_t color=uint16_t(pixels[at]) |
                             (uint16_t(pixels[at+1])<<8);
@@ -821,6 +858,7 @@ static int destinia_probe_impl(
 #endif
             game->frameAddress=frameAddress;
             game->touchAddress=touchAddress;
+            game->screenWidth=game->runtime->screenWidth();
             game->nextFrame=framesRendered;
             for (size_t i=0;i<image.symbols.size();++i) {
                 if (image.symbols[i].shndx!=0 &&
@@ -953,6 +991,19 @@ extern "C" int destinia_game_open(
         path,out,capacity,frameOut,frameCapacity,true);
 }
 
+// Build 60: abertura com largura de viewport explicita (a tela real
+// do iPhone decide no main.mm; 400 = enquadramento original).
+extern "C" int destinia_game_open_w(
+    const char *path, char *out, size_t capacity,
+    uint8_t *frameOut, size_t frameCapacity, uint32_t screenWidth) {
+    return destinia_probe_impl(
+        path,out,capacity,frameOut,frameCapacity,true,screenWidth);
+}
+
+extern "C" uint32_t destinia_game_screen_width(void) {
+    return activeGame ? activeGame->screenWidth : 400;
+}
+
 // Snapshot the symbol-to-address map from the already loaded ELF. This does not
 // touch Unicorn and is called on the game queue once after initialization.
 extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity) {    if (!out || !capacity || !activeGame) return 0;
@@ -1001,7 +1052,9 @@ extern "C" int destinia_game_step(
     uint8_t *frameOut, size_t frameCapacity, uint32_t *nextMs,
     char *message, size_t capacity) {
     if (!activeGame || !frameOut || !nextMs ||
-        !message || !capacity || frameCapacity<400u*240u*2u)
+        !message || !capacity ||
+        frameCapacity<static_cast<size_t>(activeGame->screenWidth)*
+                          240u*2u)
         return 0;
 
     std::vector<uint8_t> pixels;
@@ -1021,7 +1074,8 @@ extern "C" int destinia_game_step(
     (void)stepStart;
     ++activeGame->nextFrame;
     *nextMs=delay;
-    std::memcpy(frameOut,pixels.data(),400u*240u*2u);
+    std::memcpy(frameOut,pixels.data(),
+        static_cast<size_t>(activeGame->screenWidth)*240u*2u);
     message[0]=0;
     if (profiling) {
         std::map<std::string,uint64_t> totals;

@@ -1,7 +1,7 @@
-name: Destinia iOS Build 59 (simpleClip inteiro + screenfx da 57 + telemetria da 56 + closeup da 55 + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
+name: Destinia iOS Build 60 (viewport larga sem barras pretas + simpleClip inteiro + screenfx da 57 + telemetria da 56 + closeup da 55 + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx, muse/destinia/build-58-slow-profile, muse/destinia/build-59-simpleclip]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx, muse/destinia/build-58-slow-profile, muse/destinia/build-59-simpleclip, muse/destinia/build-60-viewport]
     paths:
       - 'ios/TCIProbe/**'
       - 'ios/telemetry/**'
@@ -266,6 +266,20 @@ jobs:
           grep 'ARM32_NATIVE_SIMPLECLIP' /tmp/simpleclip-native.log
           grep -Eq 'ARM32_NATIVE_SIMPLECLIP rows=[0-9]+ calls=[1-9]' /tmp/simpleclip-native.log
           echo "Grp_drawSimpleClipWImageP inteiro: 50/50 quadros identicos ao original"
+
+      - name: Viewport larga 520x240 sem barras pretas (build 60)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_viewport_test.cpp -o /tmp/destinia-viewport-test
+          /tmp/destinia-viewport-test
+          DESTINIA_SCREEN_W=520 DESTINIA_HASH_FRAMES=1 DESTINIA_PROBE_FRAMES=50 DESTINIA_CAPTURE_FRAMES=49 \
+            /tmp/destinia_probe_host_test game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/viewport-wide.log
+          grep -c '^ARM32_FRAME_HASH' /tmp/viewport-wide.log
+          test "$(grep -c '^ARM32_FRAME_HASH' /tmp/viewport-wide.log)" -eq 50
+          head -c 20 /tmp/destinia-stage-49.ppm | grep -a '520 240'
+          head -c 20 /tmp/destinia-frame.ppm | grep -a '520 240'
+          echo "Viewport larga: 50 quadros 520x240 renderizados (zoom out, sem barras)"
 
       - name: Inflate nativo igual ao original (assets ZCP + hash de quadros)
         run: |
@@ -684,9 +698,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.59</string>
+            <string>0.5.7.60</string>
             <key>CFBundleVersion</key>
-            <string>59</string>
+            <string>60</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>

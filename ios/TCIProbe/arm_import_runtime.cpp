@@ -6,6 +6,7 @@
 #include "destinia_inflate.h"
 #include "destinia_closeup.h"
 #include "destinia_screenfx.h"
+#include "destinia_viewport.h"
 #include "destinia_single_mode.h"
 #include "stall_watchdog.h"
 #include "portuguese_text.h"
@@ -108,6 +109,7 @@ ArmImportRuntime::~ArmImportRuntime() {
     if (fastGrayScreenHook_) uc_hook_del(uc_,fastGrayScreenHook_);
     if (fastBlurScreenHook_) uc_hook_del(uc_,fastBlurScreenHook_);
     if (singleModeHook_) uc_hook_del(uc_,singleModeHook_);
+    for (uc_hook hook:wideHooks_) uc_hook_del(uc_,hook);
     // Unicorn must release the borrowed host memory before vector storage dies.
     if (hasDirectHeap_)
         uc_mem_unmap(uc_,kHeapBase,kHeapSize);
@@ -695,6 +697,191 @@ void ArmImportRuntime::onFastCloseup(
         return;
     }
     done();
+}
+
+// Build 60: viewport larga sem barras pretas, igual ao host_zoom
+// do PC (800x480 la; aqui W x 240 na proporcao da tela do iPhone,
+// ~520x240). O jogo recebe a largura maior no initGame e renderiza
+// mais mundo nas laterais; HUD/menus/hitboxes sao recalculados pelo
+// proprio jogo a partir de mainScreenWidth, como no PC. O que o PC
+// precisou corrigir por fora, espelhado aqui:
+//  - mapa menor que a viewport: camera centrada por eixo
+//    (Game+18552/18554 int16; curMapData+0/+2 = tiles 16px), nos 16
+//    pontos de escrita de camera verificados no PC (APK 1.0.6,
+//    simbolos conferidos no elf_probe);
+//  - tile fora do mapa desenhado por Map_drawBuff (0x19308): x
+//    jogado p/ 0x4000 e o clipping (nativo ou emulado) descarta,
+//    sem faixa duplicada;
+//  - margem fora do mapa pintada de cinza medio 0x8410 antes dos
+//    tiles (chuva/efeitos desenhados antes nao vazam p/ a faixa).
+// Com largura 400 nada disto instala e o quadro e o da build 59.
+void ArmImportRuntime::setScreenWidth(uint32_t width) {
+    if (width < 400) width = 400;
+    if (width > 640) width = 640;
+    if (width % 2 != 0) ++width;
+    screenWidth_ = width;
+}
+
+bool ArmImportRuntime::enableWideViewport(
+    uint32_t imageBase, std::string &error) {
+    wideImageBase_ = imageBase;
+    if (screenWidth_ <= 400) return true; // original: sem hooks
+    // Mesmos 16 PCs de conclusao de STRH de camera do host_zoom.
+    static const uint32_t kCameraWriterPCs[] = {
+        0x11b96,0x11bc8,0x14e64,0x14eb8,0x14ee4,0x14f0c,0x14f7a,0x14f8e,
+        0x19666,0x1966e,0x19d32,0x19d3c,0x1e3aa,0x1e3ac,0x1f92e,0x1f94c};
+    auto addHook = [&](uint32_t offset, void *fn, const char *what) {
+        uc_hook hook = 0;
+        const uc_err e = uc_hook_add(
+            uc_, &hook, UC_HOOK_CODE,
+            reinterpret_cast<void *>(fn), this,
+            imageBase + offset, imageBase + offset);
+        if (e != UC_ERR_OK) {
+            error = std::string("Viewport larga: hook ") + what +
+                    ": " + uc_strerror(e);
+            return false;
+        }
+        wideHooks_.push_back(hook);
+        return true;
+    };
+    for (uint32_t pc : kCameraWriterPCs) {
+        if (!addHook(pc, reinterpret_cast<void *>(onWideCameraWrite),
+                     "camera"))
+            return false;
+    }
+    // Tiles: Grp_drawClipWImageP 0xbb90 e Grp_drawSimpleClipWImageP
+    // 0xb4bc (entradas; os hooks nativos das builds 53/59 coexistem:
+    // todos rodam antes da 1a instrucao, em qualquer ordem o tile
+    // fora do mapa cai no clipping com x=0x4000).
+    if (!addHook(0xbb90u, reinterpret_cast<void *>(onWideMapEdge),
+                 "drawClip") ||
+        !addHook(0xb4bcu, reinterpret_cast<void *>(onWideMapEdge),
+                 "simpleClip") ||
+        !addHook(0x19308u, reinterpret_cast<void *>(onWideMapClear),
+                 "Map_drawBuff"))
+        return false;
+    return true;
+}
+
+bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,
+                                     int32_t &mapTilesW,
+                                     int32_t &mapTilesH) {
+    int16_t values[4] = {};
+    // Game+18552/18554 = camera X/Y; curMapData+0/+2 = tiles.
+    if (!readBytes(wideImageBase_ + 0x77ee0u + 18552u, &values[0], 2) ||
+        !readBytes(wideImageBase_ + 0x77ee0u + 18554u, &values[1], 2) ||
+        !readBytes(wideImageBase_ + 0x80b18u, &values[2], 2) ||
+        !readBytes(wideImageBase_ + 0x80b18u + 2u, &values[3], 2))
+        return false;
+    camX = values[0]; camY = values[1];
+    mapTilesW = values[2]; mapTilesH = values[3];
+    return true;
+}
+
+void ArmImportRuntime::centerSmallMapCamera() {
+    int32_t camX = 0, camY = 0, mapW = 0, mapH = 0;
+    if (!readCameraMap(camX, camY, mapW, mapH)) return;
+    if (mapW <= 0 || mapH <= 0) return;
+    const int32_t dims[2] = {mapW * 16, mapH * 16};
+    const int32_t screen[2] = {static_cast<int32_t>(screenWidth_), 240};
+    const int32_t cam[2] = {camX, camY};
+    for (int axis = 0; axis < 2; ++axis) {
+        int32_t centered = 0;
+        if (!destinia_viewport::centeredCamera(dims[axis], screen[axis],
+                                               centered))
+            continue;
+        if (cam[axis] == centered) continue;
+        const int16_t value = static_cast<int16_t>(centered);
+        writeBytes(wideImageBase_ + 0x77ee0u + 18552u +
+                       static_cast<uint32_t>(2 * axis),
+                   &value, sizeof(value));
+    }
+}
+
+void ArmImportRuntime::onWideCameraWrite(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    static_cast<ArmImportRuntime *>(opaque)->centerSmallMapCamera();
+}
+
+void ArmImportRuntime::onWideMapEdge(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    uint32_t lr = 0, xRaw = 0, yRaw = 0;
+    if (!rt->readReg(UC_ARM_REG_LR, lr) ||
+        !rt->readReg(UC_ARM_REG_R1, xRaw) ||
+        !rt->readReg(UC_ARM_REG_R2, yRaw))
+        return;
+    // So tiles chamados de dentro de Map_drawBuff (660 bytes).
+    const uint32_t caller = lr & ~1u;
+    const uint32_t begin = rt->wideImageBase_ + 0x19308u;
+    if (caller < begin || caller >= begin + 660u) return;
+    rt->centerSmallMapCamera();
+    int32_t camX = 0, camY = 0, mapW = 0, mapH = 0;
+    if (!rt->readCameraMap(camX, camY, mapW, mapH)) return;
+    if (destinia_viewport::tileOutsideMap(
+            static_cast<int32_t>(xRaw), static_cast<int32_t>(yRaw),
+            camX, camY, mapW, mapH)) {
+        rt->writeReg(UC_ARM_REG_R1, 0x4000u); // clipping descarta
+        ++rt->wideRejects_;
+    }
+}
+
+void ArmImportRuntime::onWideMapClear(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt = static_cast<ArmImportRuntime *>(opaque);
+    rt->centerSmallMapCamera();
+    uint32_t idx = 0;
+    if (!rt->readReg(UC_ARM_REG_R0, idx) || idx >= 5) return;
+    // frameBuffer[idx] -> {largura, altura, pixels RGB565}; vetor
+    // em 0x4ef5c (mesmo endereco do host_zoom).
+    uint32_t entry = 0;
+    if (!rt->readBytes(rt->wideImageBase_ + 0x4ef5cu + 4u * idx,
+                       &entry, 4) || !entry)
+        return;
+    uint32_t dims[2] = {};
+    uint32_t pixels = 0;
+    if (!rt->readBytes(entry, dims, sizeof(dims)) ||
+        !rt->readBytes(entry + 8u, &pixels, 4) || !pixels)
+        return;
+    const int32_t fbW = static_cast<int32_t>(dims[0]);
+    const int32_t fbH = static_cast<int32_t>(dims[1]);
+    if (fbW <= 0 || fbH <= 0 || fbW > 4096 || fbH > 4096) return;
+    int32_t camX = 0, camY = 0, mapW = 0, mapH = 0;
+    if (!rt->readCameraMap(camX, camY, mapW, mapH)) return;
+    if (mapW <= 0 || mapH <= 0) return; // mapa ainda nao carregado
+    const destinia_viewport::MapRect rect =
+        destinia_viewport::mapRect(camX, camY, mapW, mapH, fbW, fbH);
+    if (rect.coversAll) return; // mapa cobre a tela: nada a pintar
+    // Pinta so as margens (linhas inteiras fora do mapa + faixas
+    // laterais), direto no heap do convidado quando possivel.
+    auto fillSpan = [&](int32_t x, int32_t y, int32_t count) {
+        if (count <= 0) return;
+        const uint32_t address = pixels +
+            static_cast<uint32_t>((y * fbW + x) * 2);
+        const size_t bytes = static_cast<size_t>(count) * 2u;
+        if (rt->hasDirectHeap_ && address >= kHeapBase &&
+            static_cast<uint64_t>(address) + bytes <=
+                static_cast<uint64_t>(kHeapBase) + kHeapSize) {
+            uint16_t *dst = reinterpret_cast<uint16_t *>(
+                rt->directHeap_.data() + (address - kHeapBase));
+            for (int32_t i = 0; i < count; ++i)
+                dst[i] = destinia_viewport::kMapBackground;
+            return;
+        }
+        if (static_cast<int32_t>(rt->wideMarginRow_.size()) < count)
+            rt->wideMarginRow_.assign(
+                static_cast<size_t>(count),
+                destinia_viewport::kMapBackground);
+        rt->writeBytes(address, rt->wideMarginRow_.data(), bytes);
+    };
+    for (int32_t y = 0; y < fbH; ++y) {
+        if (y < rect.y0 || y >= rect.y1) {
+            fillSpan(0, y, fbW);
+            continue;
+        }
+        fillSpan(0, y, rect.x0);
+        fillSpan(rect.x1, y, fbW - rect.x1);
+    }
 }
 
 // Build 53: Grp_drawClipWImageP (+0xbb90) inteiro em nativo. Antes
@@ -2877,7 +3064,7 @@ void ArmImportRuntime::dispatchJni(uint32_t address) {
 bool ArmImportRuntime::selfTestJniBufferReuse(std::string &error) {
     constexpr uint32_t kJniGet=0x21000000+184u*4u;
     constexpr uint32_t kJniRelease=0x21000000+192u*4u;
-    constexpr uint32_t kArrayBytes=400u*240u*2u;
+    const uint32_t kArrayBytes=screenWidth_*240u*2u;
     const uint32_t handle=nextArray_++;
     arrays_[handle].assign(kArrayBytes,0x5a);
     const uint32_t heapBefore=heapNext_;
@@ -2979,7 +3166,7 @@ bool ArmImportRuntime::runGameFrame(
     uint32_t address,uint32_t frameNumber,
     std::vector<uint8_t> &frameBuffer,uint32_t &nextMs,
     std::string &error) {
-    constexpr size_t kFrameBytes=400*240*2;
+    const size_t kFrameBytes=static_cast<size_t>(screenWidth_)*240u*2u;
     if (!address || assetsRoot_.empty()) {
         error="jniRun: jogo ainda nao inicializado"; return false;
     }
@@ -3076,7 +3263,7 @@ bool ArmImportRuntime::runGameInit(
 
     const uint32_t stackPtr=0x7f01ffc0;
     const uint32_t extraArgs[5] = {
-        hModel,static_cast<uint32_t>(model.size()),400,240,0
+        hModel,static_cast<uint32_t>(model.size()),screenWidth_,240,0
     };
     if (!writeBytes(stackPtr,extraArgs,sizeof(extraArgs)) ||
         !writeReg(UC_ARM_REG_R0,0x40000000) ||

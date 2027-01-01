@@ -4,6 +4,28 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 60 (0.5.7.60) — 01/01/2027
+
+- Viewport larga sem barras pretas, do mesmo jeito do PC
+  (host_zoom 800x480): o jogo recebe a largura na proporcao da
+  tela real em runtime (altura 240; ~520x240 num iPhone 2,17:1,
+  teto 640, nunca abaixo dos 400 originais) e renderiza mais
+  mundo nas laterais (zoom out), sem esticar nem cortar sprite
+  ou HUD. HUD/menus/hitboxes de toque sao recalculados pelo
+  proprio jogo a partir da largura, como no PC; o controle
+  fisico desloca os pontos da direita p/ a borda nova e os de
+  painel centrado p/ o centro novo.
+- Espelho das correcoes do PC: mapa menor que a viewport com
+  camera centrada por eixo (16 pontos de escrita verificados),
+  tile fora do mapa descartado no clipping (sem faixa
+  duplicada) e margem fora do mapa em cinza medio 0x8410.
+  Com largura 400 nada muda (quadro identico ao da build 59).
+- Custo: area de desenho +30% (520 vs 400); medicao no iPhone
+  pendente (meta segue 16 FPS / 62,5 ms, nunca 30/60).
+- Prova: teste puro da viewport (largura/centro/tile/margem,
+  casos do PC 800x480) e 50 quadros 520x240 no CI; hashes
+  400x240 existentes intactos.
+
 ## Build 54 (0.5.7.54) — 01/01/2027
 
 - Zlib_inflate inteiro em nativo: a ponte da build 53 mediu as

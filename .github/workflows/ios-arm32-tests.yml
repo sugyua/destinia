@@ -12,6 +12,7 @@ on:
       - muse/destinia/build-57-screenfx
       - muse/destinia/build-58-slow-profile
       - muse/destinia/build-59-simpleclip
+      - muse/destinia/build-60-viewport
     paths:
       - "ios/TCIProbe/**"
       - "ios/tools/**"

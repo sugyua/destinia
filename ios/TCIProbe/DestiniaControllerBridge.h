@@ -29,6 +29,13 @@ public:
         return inst;
     }
 
+    // Build 60: viewport larga (W x 240). Os pontos abaixo foram
+    // mapeados em 400x240; com a tela mais larga a HUD da direita
+    // acompanha a borda (+(W-400)), paineis centrados acompanham o
+    // centro (+(W-400)/2) e o D-pad da esquerda fica onde esta —
+    // mesmo comportamento da UI nativa no zoom do PC.
+    void setViewportWidth(CGFloat width) { viewportWidth_ = width; }
+
     void setup(SendTouchFn sendTouch) {
         sendTouch_ = [sendTouch copy];
 
@@ -58,6 +65,19 @@ public:
     }
 
 private:
+    CGFloat viewportWidth_ = 400;
+    CGPoint adjustPoint(int btnId, CGPoint coord) {
+        const CGFloat extra = viewportWidth_ - 400;
+        if (extra <= 0) return coord;
+        // Painel centrado (voltar do menu, SORT do inventario) e
+        // barra superior centrada (SAVE): metade do extra.
+        if (btnId == 202 || btnId == 203 || coord.x < 300) {
+            if (coord.x >= 150) coord.x += extra / 2;
+            return coord;
+        }
+        coord.x += extra; // HUD/skills/ataque/menu: borda direita
+        return coord;
+    }
     SendTouchFn sendTouch_ = nil;
     CGPoint currentLeftStickPoint_ = CGPointZero;
     bool leftStickActive_ = false;
@@ -70,6 +90,7 @@ private:
 
     void triggerButton(int btnId, CGPoint coord, bool pressed) {
         if (!sendTouch_) return;
+        coord = adjustPoint(btnId, coord);
         if (pressed) {
             activeButtons_[btnId] = coord;
             sendTouch_(coord, 0); // Touch Down
@@ -172,6 +193,7 @@ private:
                     sendTouch_(currentRightSkillPoint_, 1);
                 }
                 currentRightSkillSlot_ = targetSlot;
+                targetPt = adjustPoint(0, targetPt);
                 currentRightSkillPoint_ = targetPt;
                 sendTouch_(targetPt, 0); // Pressiona o slot de skill correspondente
             }

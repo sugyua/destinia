@@ -40,6 +40,15 @@ public:
     bool enableNativeInflate(uint32_t imageBase, std::string &error);
     // Build 55: Grp_closeupScreen2 inteiro (zoom do golpe critico).
     bool enableNativeCloseup(uint32_t imageBase, std::string &error);
+    // Build 60: viewport larga sem barras pretas (zoom out igual ao
+    // host_zoom do PC). setScreenWidth antes do initGame: o jogo
+    // recebe W x 240 e renderiza mais mundo nas laterais.
+    // enableWideViewport instala centralizacao de mapa pequeno,
+    // margens cinza e rejeicao de tile fora do mapa (so com W>400).
+    void setScreenWidth(uint32_t width);
+    uint32_t screenWidth() const { return screenWidth_; }
+    bool enableWideViewport(uint32_t imageBase, std::string &error);
+    uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
     bool enableNativeSimpleClipRow(uint32_t imageBase, std::string &error);
@@ -161,6 +170,12 @@ private:
     static void onFastDrawClip(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastInflate(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastCloseup(uc_engine *, uint64_t, uint32_t, void *);
+    static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
+    static void onWideMapEdge(uc_engine *, uint64_t, uint32_t, void *);
+    static void onWideMapClear(uc_engine *, uint64_t, uint32_t, void *);
+    void centerSmallMapCamera();
+    bool readCameraMap(int32_t &camX, int32_t &camY, int32_t &mapTilesW,
+                       int32_t &mapTilesH);
     static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSimpleClipRow(uc_engine *, uint64_t, uint32_t, void *);
@@ -340,6 +355,15 @@ private:
     uint32_t nextFile_ = 0x5000;
     uint32_t nextArray_ = 0x1000;
     uint32_t screenArray_ = 0;
+    // Build 60: largura da viewport (400 = original). Enderecos do
+    // convidado resolvidos em enableWideViewport a partir dos
+    // simbolos conferidos no elf_probe (Game 0x77ee0, curMapData
+    // 0x80b18, Map_drawBuff 0x19308, frameBuffer 0x4ef5c).
+    uint32_t screenWidth_ = 400;
+    uint32_t wideImageBase_ = 0;
+    std::vector<uc_hook> wideHooks_;
+    uint64_t wideRejects_ = 0;
+    std::vector<uint16_t> wideMarginRow_;
     uint32_t nextClass_ = 0x100;
     std::map<uint32_t,std::vector<uint8_t>> arrays_;
     std::map<uint32_t,uint32_t> arrayPointers_;
