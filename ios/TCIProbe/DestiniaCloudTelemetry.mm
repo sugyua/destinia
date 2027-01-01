@@ -22,7 +22,7 @@ static const unsigned char kDestiniaEmbeddedXorKey = 0;
 static NSString *DestiniaEmbeddedDecode(const unsigned char *bytes, NSUInteger length) {
     if (length == 0) return @"";
     NSMutableData *data = [NSMutableData dataWithLength:length];
-    unsigned char *out = data.mutableBytes;
+    unsigned char *out = static_cast<unsigned char *>(data.mutableBytes);
     for (NSUInteger i = 0; i < length; i++) out[i] = bytes[i] ^ kDestiniaEmbeddedXorKey;
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
 }
