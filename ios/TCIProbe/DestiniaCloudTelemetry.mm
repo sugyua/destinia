@@ -3,6 +3,38 @@
 #import "destinia_telemetry_queue.h"
 #import <Network/Network.h>
 
+// Build 56: configuracao de telemetria embutida na compilacao (pedido do
+// Marcio em 2027-01-01: a configuracao manual some a cada reinstalacao).
+// O header gerado NAO fica no repositorio: o script de build local le um
+// arquivo fora do git e gera destinia_telemetry_embedded.local.h num
+// diretorio de include temporario, com URL/token ofuscados por XOR (nao
+// e criptografia: so evita texto puro pesquisavel no binario). Sem o
+// header (build do Actions), os padroes sao vazios e vale so a
+// configuracao manual, como antes. A configuracao manual salva pelo
+// usuario tem prioridade sobre a embutida.
+#if __has_include("destinia_telemetry_embedded.local.h")
+#import "destinia_telemetry_embedded.local.h"
+#else
+static const unsigned char kDestiniaEmbeddedEndpointXor[] = {0};
+static const unsigned char kDestiniaEmbeddedTokenXor[] = {0};
+static const unsigned char kDestiniaEmbeddedXorKey = 0;
+#endif
+static NSString *DestiniaEmbeddedDecode(const unsigned char *bytes, NSUInteger length) {
+    if (length == 0) return @"";
+    NSMutableData *data = [NSMutableData dataWithLength:length];
+    unsigned char *out = data.mutableBytes;
+    for (NSUInteger i = 0; i < length; i++) out[i] = bytes[i] ^ kDestiniaEmbeddedXorKey;
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+}
+static NSString *DestiniaEmbeddedEndpoint(void) {
+    return DestiniaEmbeddedDecode(kDestiniaEmbeddedEndpointXor,
+                                  sizeof(kDestiniaEmbeddedEndpointXor) - 1);
+}
+static NSString *DestiniaEmbeddedToken(void) {
+    return DestiniaEmbeddedDecode(kDestiniaEmbeddedTokenXor,
+                                  sizeof(kDestiniaEmbeddedTokenXor) - 1);
+}
+
 @implementation DestiniaQRScanner
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -200,6 +232,18 @@
         _queue=dispatch_queue_create("com.destinia.telemetry",DISPATCH_QUEUE_SERIAL);
         _endpoint=[[NSUserDefaults standardUserDefaults] stringForKey:@"destinia.telemetry.endpoint"] ?: @"";
         _token=[[NSUserDefaults standardUserDefaults] stringForKey:@"destinia.telemetry.token"] ?: @"";
+        // Build 56: sem configuracao manual, usa a embutida na
+        // compilacao (se houver). Quem desativou manualmente continua
+        // desativado: a bandeira so cai num Testar e ativar com sucesso.
+        if (!_endpoint.length && !_token.length &&
+            ![[NSUserDefaults standardUserDefaults] boolForKey:@"destinia.telemetry.disabled"]) {
+            NSString *embeddedEndpoint=DestiniaEmbeddedEndpoint();
+            NSString *embeddedToken=DestiniaEmbeddedToken();
+            if ([self validEndpoint:embeddedEndpoint token:embeddedToken]) {
+                _endpoint=embeddedEndpoint;
+                _token=embeddedToken;
+            }
+        }
         _supportsExtendedDiagnostics=[[NSUserDefaults standardUserDefaults] boolForKey:@"destinia.telemetry.schema2"];
         _status=@"Envio ainda nao testado.";
         _batchLimit=destinia_telemetry_queue::kBatchSize;
@@ -635,6 +679,8 @@
         self->_serverRefusing=NO;self->_episodeFailures=0;self->_nextRetryAt=nil;
         [self->_distinctRefusedIds removeAllObjects];[self persistRefusingState];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.endpoint"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.token"];[NSUserDefaults.standardUserDefaults removeObjectForKey:@"destinia.telemetry.schema2"];
+        // Build 56: desativar manualmente vence o padrao embutido.
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"destinia.telemetry.disabled"];
         [self refreshShortStatus];
     });
 }
@@ -682,6 +728,7 @@
                     [self send];
                     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
                     [d setObject:e forKey:@"destinia.telemetry.endpoint"];[d setObject:t forKey:@"destinia.telemetry.token"];
+                    [d removeObjectForKey:@"destinia.telemetry.disabled"];
                 });
                 message=@"Conexao confirmada. O servidor aceitou o relatorio de teste. Envio automatico ativado.";
             }else if(error){
