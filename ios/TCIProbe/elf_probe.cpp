@@ -300,6 +300,30 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha no autoloot de ouro: "+runtimeError);
             }
+            // Build 65: auto-pocao inteligente opcional, igual ao PC.
+            // Simbolos pelo nome; Game conferido no runtime. A config
+            // (ligado/limiares) chega da tela AUTO-POCAO pelo main.mm.
+            {
+                std::map<std::string,uint32_t> potionSymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas" ||
+                         image.names[i]=="_pressedQuickSlot"))
+                        potionSymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                if (potionSymbols.size()!=3 ||
+                    !runtime->enableAutoPotion(
+                        static_cast<uint32_t>(base),
+                        potionSymbols["Game"],
+                        potionSymbols["GameCanvas"],
+                        potionSymbols["_pressedQuickSlot"],
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha na auto-pocao: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
@@ -1259,6 +1283,16 @@ extern "C" int destinia_game_touch(
         return 0;
     }
     message[0]=0;
+    return 1;
+}
+
+// Build 65: config da auto-pocao (tela AUTO-POCAO/NSUserDefaults).
+// Chamado na fila do jogo, na abertura e ao fechar a tela.
+extern "C" int destinia_game_set_autopotion(
+    int enabled, int hpThreshold, int mpThreshold) {
+    if (!activeGame || !activeGame->runtime) return 0;
+    activeGame->runtime->setAutoPotionConfig(
+        enabled != 0, hpThreshold, mpThreshold);
     return 1;
 }
 

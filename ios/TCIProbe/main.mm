@@ -8,6 +8,7 @@
 #include "DestiniaSound.h"
 #import "DestiniaScreens.h"
 #import "DestiniaSaveScreen.h"
+#import "DestiniaPotionScreen.h"
 #import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -40,6 +41,8 @@ extern "C" int destinia_game_region_perf_enabled(void);
 extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_status(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_event(char *out,size_t capacity);
+extern "C" int destinia_game_set_autopotion(
+    int enabled, int hpThreshold, int mpThreshold);
 
 static constexpr size_t kHeight=240;
 // Build 60: largura do jogo na proporcao da tela real (altura 240,
@@ -154,6 +157,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 // Build 64: abre a tela de backup do save (visual Gamevil). Entra na
 // mesma fileira de diagnostico, sem botao flutuante novo.
 @property (nonatomic,copy) void (^saveCallback)(void);
+// Build 65: abre a tela da auto-pocao (visual Gamevil). Mesma fileira.
+@property (nonatomic,copy) void (^potionCallback)(void);
 // Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
 // virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
 @property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
@@ -165,6 +170,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 // pela tela de telemetria — nenhum botao novo sempre visivel foi criado.
 @property (nonatomic,strong) UIButton *settingsButton;
 @property (nonatomic,strong) UIButton *saveButton;
+@property (nonatomic,strong) UIButton *potionButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -229,7 +235,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.saveButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.saveButton setTitle:@"SAVE" forState:UIControlStateNormal];
     [self.saveButton addTarget:self action:@selector(requestSave) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton]) {
+    self.potionButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.potionButton setTitle:@"POCAO" forState:UIControlStateNormal];
+    [self.potionButton addTarget:self action:@selector(requestPotion) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -280,6 +289,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)requestProfile { if (self.profileCallback) self.profileCallback(); }
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
 - (void)requestSave { if (self.saveCallback) self.saveCallback(); }
+- (void)requestPotion { if (self.potionCallback) self.potionCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     DestiniaCaptureSafeArea(self.view);
@@ -308,13 +318,13 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        UIButton *rowButtons[5]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton};
-        const CGFloat rowWidths[5]={70,70,92,76,64};
+        UIButton *rowButtons[6]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton};
+        const CGFloat rowWidths[6]={70,70,92,76,64,70};
         const CGFloat rowGap=6;
         CGFloat totalWidth=-rowGap;
-        for (int i=0;i<5;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        for (int i=0;i<6;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
         CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<5;++i) {
+        for (int i=0;i<6;++i) {
             if (rowButtons[i].hidden) continue;
             rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
             x+=rowWidths[i]+rowGap;
@@ -1045,7 +1055,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 // Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
@@ -1146,6 +1156,36 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         AppDelegate *owner=weakSelf;
         DestiniaSaveScreen *s=weakScreen;
         if (owner && s) [owner closeNativeScreen:s];
+    };
+    [self presentNativeScreen:screen from:from];
+}
+
+// Build 65: tela da auto-pocao. Mesmo encadeamento das telas da
+// Fase 5 (jogo pausado enquanto aberta, entao nenhuma pocao e gasta
+// com a tela aberta). A config gravada e aplicada no runtime na
+// fila do jogo a cada mudanca e ao fechar.
+- (void)applyAutoPotionConfig {
+    BOOL enabled=YES;
+    NSInteger hp=35, mp=25;
+    DestiniaAutoPotionLoadConfig(&enabled,&hp,&mp);
+    dispatch_async(_gameQueue,^{
+        destinia_game_set_autopotion(enabled?1:0,(int)hp,(int)mp);
+    });
+}
+- (void)openPotionScreenFrom:(UIViewController *)from {
+    DestiniaPotionScreen *screen=[DestiniaPotionScreen new];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaPotionScreen *weakScreen=screen;
+    screen.changedHandler=^{
+        AppDelegate *owner=weakSelf;
+        if (owner) [owner applyAutoPotionConfig];
+    };
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaPotionScreen *s=weakScreen;
+        if (!owner || !s) return;
+        [owner applyAutoPotionConfig];
+        [owner closeNativeScreen:s];
     };
     [self presentNativeScreen:screen from:from];
 }
@@ -1414,6 +1454,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         if (!owner) return;
         [owner openSaveScreenFrom:owner->_controller];
     };
+    _controller.potionCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openPotionScreenFrom:owner->_controller];
+    };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;
         if (!owner) return;
@@ -1485,6 +1530,16 @@ static BOOL DestiniaNativeScreensEnabled(void) {
                 return;
             }
             NSLog(@"Destinia iOS: %s",output);
+            // Build 65: config da auto-pocao salva (padrao ligado,
+            // PV 35 / PM 25) aplicada antes do primeiro quadro.
+            {
+                BOOL potionEnabled=YES;
+                NSInteger potionHp=35, potionMp=25;
+                DestiniaAutoPotionLoadConfig(
+                    &potionEnabled,&potionHp,&potionMp);
+                destinia_game_set_autopotion(
+                    potionEnabled?1:0,(int)potionHp,(int)potionMp);
+            }
             char symbolMap[2048]={};
             if (destinia_game_stall_symbol_map(symbolMap,sizeof(symbolMap))) {
                 NSString *checkpointText=[NSString stringWithUTF8String:symbolMap];

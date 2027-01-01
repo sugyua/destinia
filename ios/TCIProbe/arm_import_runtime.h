@@ -3,6 +3,7 @@
 #include "destinia_region_perf.h"
 #include "destinia_slow_profile.h"
 #include "destinia_autogold.h"
+#include "destinia_autopotion.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -58,6 +59,22 @@ public:
                         uint32_t canvasAddress, uint32_t pressAddress,
                         std::string &error);
     uint64_t autoGoldCollections() const { return autoGoldCollections_; }
+    // Build 65: auto-pocao inteligente opcional, igual ao PC
+    // (common/auto_potion*.h): PV abaixo do limiar (35% padrao) usa
+    // pocao vermelha, PM abaixo (25%) usa a azul, pelo caminho
+    // original _pressedQuickSlot com o atalho temporariamente
+    // apontado p/ a pocao e restaurado/conferido depois. Fora de
+    // gameplay (pausa/menu/cena) nao gasta; indicador/aviso pixel
+    // no framebuffer, sem UI moderna. Config vem da tela AUTO-POCAO
+    // (NSUserDefaults) via destinia_game_set_autopotion.
+    bool enableAutoPotion(uint32_t imageBase, uint32_t gameAddress,
+                          uint32_t canvasAddress,
+                          uint32_t quickSlotAddress, std::string &error);
+    void setAutoPotionConfig(bool enabled, int hpThreshold,
+                             int mpThreshold);
+    uint64_t autoPotionUsed(int type) const {
+        return autoPotion_.used[type == 1 ? 1 : 0];
+    }
     uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
@@ -194,6 +211,12 @@ private:
     static void onFastCloseup(uc_engine *, uint64_t, uint32_t, void *);
     static void onAutoGoldGuard(uc_engine *, uint64_t, uint32_t, void *);
     bool collectAutoGold(uint32_t frameNumber, std::string &error);
+    bool updateAutoPotion(std::string &error);
+    // 0 = usou, 1 = sem pocao/recusado, 2 = erro de acesso (desliga),
+    // 3 = restauracao do atalho nao conferida (fatal, igual ao PC).
+    int useNativePotion(int type);
+    bool loadPotionTable();
+    void paintAutoPotionHud(std::vector<uint8_t> &frameBuffer);
     static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapEdge(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapClear(uc_engine *, uint64_t, uint32_t, void *);
@@ -399,6 +422,16 @@ private:
     std::array<uint64_t, 20> autoGoldRetryAfter_{};
     std::vector<uc_hook> autoGoldHooks_;
     uint64_t autoGoldCollections_ = 0;
+    // Build 65: auto-pocao. autoPotionGameplay_ vale so p/ o quadro
+    // em que a regra rodou (indicador nao aparece em menu/pausa).
+    uint32_t autoPotionBase_ = 0;
+    uint32_t autoPotionGame_ = 0;
+    uint32_t autoPotionCanvas_ = 0;
+    uint32_t autoPotionQuickSlot_ = 0;
+    destinia_autopotion::Controller autoPotion_;
+    bool autoPotionGameplay_ = false;
+    std::vector<uint8_t> potionTable_;
+    bool potionTableTried_ = false;
     uint32_t wideImageBase_ = 0;
     std::vector<uc_hook> wideHooks_;
     uint64_t wideRejects_ = 0;

@@ -913,6 +913,230 @@ bool ArmImportRuntime::collectAutoGold(
     return true;
 }
 
+
+// Build 65: auto-pocao inteligente opcional, igual ao PC
+// (common/auto_potion_native.h da 0.17.4 + regra da 0.11):
+//  - PV abaixo do limiar (35% padrao) usa pocao vermelha da bolsa,
+//    PM abaixo (25%) usa a azul; menor frasco primeiro;
+//  - o uso e o caminho original: o atalho rapido atual
+//    (Game+0x4a90+10*grupo, grupo em Game+0x4a8c) e apontado
+//    temporariamente p/ a pocao (0x4000|id), _pressedQuickSlot(0)
+//    roda no ARM, o atalho e restaurado e conferido, e o consumo so
+//    conta se a quantidade na bolsa caiu exatamente 1 — quem
+//    consome, cura (gradual) e grava e o codigo original;
+//  - suspensa fora de gameplay (canvas != GameCanvas, modo
+//    Game+0x4854 != 0, Game+0x4866 != 0: pausa/menus/transicoes),
+//    morto nao usa, cheio nao usa, tentativa espera 60 quadros;
+//  - erro de acesso (bolsa/grupo/tabela fora do esperado) desliga o
+//    recurso com aviso, igual ao PC; restauracao do atalho nao
+//    conferida e fatal (nunca seguir com atalho temporario).
+// Nao escreve no save: so o atalho temporario, restaurado sempre.
+bool ArmImportRuntime::enableAutoPotion(
+    uint32_t imageBase, uint32_t gameAddress,
+    uint32_t canvasAddress, uint32_t quickSlotAddress,
+    std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress ||
+        !quickSlotAddress) {
+        error = "Auto-pocao: simbolos Game/GameCanvas/"
+                "_pressedQuickSlot ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Auto-pocao: layout ARM incompativel (Game)";
+        return false;
+    }
+    autoPotionBase_ = imageBase;
+    autoPotionGame_ = gameAddress;
+    autoPotionCanvas_ = canvasAddress;
+    autoPotionQuickSlot_ = quickSlotAddress;
+    return true;
+}
+
+void ArmImportRuntime::setAutoPotionConfig(bool enabled,
+                                           int hpThreshold,
+                                           int mpThreshold) {
+    autoPotion_.config.enabled = enabled;
+    autoPotion_.config.hpThreshold =
+        destinia_autopotion::clampThreshold(hpThreshold);
+    autoPotion_.config.mpThreshold =
+        destinia_autopotion::clampThreshold(mpThreshold);
+}
+
+bool ArmImportRuntime::loadPotionTable() {
+    if (potionTableTried_) return !potionTable_.empty();
+    potionTableTried_ = true;
+    if (assetsRoot_.empty()) return false;
+    const auto source =
+        std::filesystem::path(assetsRoot_) / "item_en.gdt";
+    std::ifstream stream(source, std::ios::binary | std::ios::ate);
+    if (!stream) return false;
+    const auto length = stream.tellg();
+    if (length != static_cast<std::streamoff>(158u * 166u))
+        return false;
+    potionTable_.assign(static_cast<size_t>(length), 0);
+    stream.seekg(0);
+    if (!stream.read(reinterpret_cast<char *>(potionTable_.data()),
+                     length)) {
+        potionTable_.clear();
+        return false;
+    }
+    return true;
+}
+
+int ArmImportRuntime::useNativePotion(int type) {
+    using namespace destinia_autopotion;
+    if (!loadPotionTable()) return 2;
+    uint16_t group = 0;
+    if (!readBytes(autoPotionGame_ + 0x4a8cu, &group, 2) || group > 4)
+        return 2;
+    // Bolsas: 4 bases de 0x92, contagem u16 + registros de 6 bytes
+    // (kind/id/qty), igual a leitura do PC.
+    std::vector<BagRecord> records;
+    for (uint32_t bag = 0; bag < 4; ++bag) {
+        const uint32_t base = autoPotionGame_ + 0x433cu + bag * 0x92u;
+        uint16_t count = 0;
+        if (!readBytes(base, &count, 2) || count > 24) return 2;
+        for (uint32_t slot = 0; slot < count; ++slot) {
+            uint16_t kind = 0, id = 0, qty = 0;
+            const uint32_t record = base + 2u + 6u * slot;
+            if (!readBytes(record, &kind, 2) ||
+                !readBytes(record + 2u, &id, 2) ||
+                !readBytes(record + 4u, &qty, 2))
+                return 2;
+            records.push_back({kind, id, qty});
+        }
+    }
+    const int chosen = choosePotionId(records, potionTable_, type);
+    if (chosen < 0) return 1; // sem pocao valida: espera e tenta depois
+    auto totalQty = [&]() -> int64_t {
+        int64_t total = 0;
+        for (uint32_t bag = 0; bag < 4; ++bag) {
+            const uint32_t base =
+                autoPotionGame_ + 0x433cu + bag * 0x92u;
+            uint16_t count = 0;
+            if (!readBytes(base, &count, 2) || count > 24) return -1;
+            for (uint32_t slot = 0; slot < count; ++slot) {
+                uint16_t kind = 0, id = 0, qty = 0;
+                const uint32_t record = base + 2u + 6u * slot;
+                if (!readBytes(record, &kind, 2) ||
+                    !readBytes(record + 2u, &id, 2) ||
+                    !readBytes(record + 4u, &qty, 2))
+                    return -1;
+                if (kind == 1 && id == chosen) total += qty;
+            }
+        }
+        return total;
+    };
+    const int64_t before = totalQty();
+    if (before <= 0) return 2;
+    const uint32_t slot = autoPotionGame_ + 0x4a90u + 10u * group;
+    uint16_t oldShortcut = 0;
+    if (!readBytes(slot, &oldShortcut, 2)) return 2;
+    auto restore = [&]() {
+        uint16_t back = 0;
+        return writeBytes(slot, &oldShortcut, 2) &&
+               readBytes(slot, &back, 2) && back == oldShortcut;
+    };
+    const uint16_t temporary =
+        static_cast<uint16_t>(0x4000u | static_cast<uint32_t>(chosen));
+    if (!writeBytes(slot, &temporary, 2)) {
+        if (!restore()) return 3;
+        return 2;
+    }
+    lastError_.clear();
+    const bool configured =
+        writeReg(UC_ARM_REG_R0, 0) && writeReg(UC_ARM_REG_R1, 0) &&
+        writeReg(UC_ARM_REG_R2, 0) && writeReg(UC_ARM_REG_R3, 0) &&
+        writeReg(UC_ARM_REG_SP, 0x7f01ffc0) &&
+        writeReg(UC_ARM_REG_LR, kReturn);
+    uc_err e = UC_ERR_OK;
+    if (configured)
+        e = uc_emu_start(uc_, autoPotionQuickSlot_, kReturn,
+                         5000000, 0);
+    uint32_t pc = 0;
+    const bool invoked = configured && e == UC_ERR_OK &&
+                         lastError_.empty() &&
+                         readReg(UC_ARM_REG_PC, pc) && pc == kReturn;
+    if (!restore()) return 3;
+    if (!invoked) return 2;
+    const int64_t after = totalQty();
+    if (after < 0) return 2;
+    // So conta como uso se a bolsa caiu exatamente 1 (o jogo pode
+    // recusar pelo intervalo nativo entre usos: espera 60 quadros).
+    return before == after + 1 ? 0 : 1;
+}
+
+bool ArmImportRuntime::updateAutoPotion(std::string &error) {
+    using namespace destinia_autopotion;
+    autoPotion_.tick();
+    autoPotionGameplay_ = false;
+    if (!autoPotionQuickSlot_ || !autoPotion_.config.enabled)
+        return true;
+    // Gameplay de verdade, igual ao autoloot e ao PC: pausa, menus,
+    // transicoes e cenas nao gastam pocao.
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    if (!readBytes(autoPotionBase_ + 0x44240u, &canvasPtr, 4) ||
+        !readBytes(canvasPtr, &canvas, 4) ||
+        canvas != autoPotionCanvas_ ||
+        !readBytes(autoPotionGame_ + 0x4854u, &mode, 2) || mode != 0 ||
+        !readBytes(autoPotionGame_ + 0x4866u, &busy, 2) || busy != 0)
+        return true;
+    // Campos que o proprio jogo usa (conferidos no PC 0.17.4):
+    // PM atual/maximo em 0x48f2/0x48f6, PV atual/maximo em
+    // 0x48f4/0x48f8 (o maximo que _pressedQuickSlot consulta).
+    int16_t curMp = 0, curHp = 0, maxMp = 0, maxHp = 0;
+    if (!readBytes(autoPotionGame_ + 0x48f2u, &curMp, 2) ||
+        !readBytes(autoPotionGame_ + 0x48f4u, &curHp, 2) ||
+        !readBytes(autoPotionGame_ + 0x48f6u, &maxMp, 2) ||
+        !readBytes(autoPotionGame_ + 0x48f8u, &maxHp, 2))
+        return true;
+    if (curHp <= 0) return true; // morto nao usa pocao
+    autoPotionGameplay_ = true;
+    const int current[2] = {curHp, curMp};
+    const int maximum[2] = {maxHp, maxMp};
+    const int threshold[2] = {autoPotion_.config.hpThreshold,
+                              autoPotion_.config.mpThreshold};
+    for (int type = 0; type < 2; ++type) {
+        if (!autoPotion_.ready(type)) continue;
+        if (!belowThreshold(current[type], maximum[type],
+                            threshold[type]))
+            continue;
+        autoPotion_.attempted(type);
+        const int result = useNativePotion(type);
+        if (result == 0) {
+            autoPotion_.consumed(type);
+        } else if (result == 3) {
+            error = "Auto-pocao: restauracao do atalho nao "
+                    "confirmada";
+            return false;
+        } else if (result == 2) {
+            autoPotion_.disabledByError();
+            break;
+        }
+        // result == 1: sem pocao ou recusado pelo jogo; a espera
+        // de 60 quadros ja esta armada.
+    }
+    return true;
+}
+
+// Indicador/aviso no framebuffer ja pronto (depois do jniRun): custo
+// de poucos pixels, so em gameplay com o recurso ligado ou com aviso
+// ativo. Nada de UI moderna sobre o jogo.
+void ArmImportRuntime::paintAutoPotionHud(
+    std::vector<uint8_t> &frameBuffer) {
+    using namespace destinia_autopotion;
+    if (frameBuffer.size() !=
+        static_cast<size_t>(screenWidth_) * 240u * 2u)
+        return;
+    const int width = static_cast<int>(screenWidth_);
+    if (autoPotion_.config.enabled && autoPotionGameplay_)
+        paintIndicator565(frameBuffer.data(), width, 240);
+    if (autoPotion_.noticeTimer > 0 && autoPotionGameplay_)
+        paintNotice565(frameBuffer.data(), width, 240,
+                       autoPotion_.noticeType);
+}
+
 bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,
                                      int32_t &mapTilesW,
                                      int32_t &mapTilesH) {
@@ -3336,6 +3560,9 @@ bool ArmImportRuntime::runGameFrame(
     frameLastAsset_.clear();
     frameInflateNative0_ = nativeInflateCalls_;
     frameInflateFallback0_ = nativeInflateFallbacks_;
+    // Build 65: auto-pocao antes do quadro (a cura gradual do jogo
+    // ja entra neste quadro); fora de gameplay nao gasta nada.
+    if (!updateAutoPotion(error)) return false;
     // Build 62: autoloot de ouro antes do quadro, igual ao PC
     // (collect antes do jniRun, um alvo a cada 4 quadros).
     if (!collectAutoGold(frameNumber, error)) return false;
@@ -3404,6 +3631,8 @@ bool ArmImportRuntime::runGameFrame(
         return false;
     }
     frameBuffer=arrays_[screenArray_];
+    // Build 65: indicador/aviso da auto-pocao sobre o quadro pronto.
+    paintAutoPotionHud(frameBuffer);
     if (frameBuffer.size()!=kFrameBytes) {
         error="jniRun: framebuffer RGB565 inesperado";
         return false;
