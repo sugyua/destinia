@@ -1,7 +1,7 @@
-name: Destinia iOS Build 57 (screenfx nativo do critico + telemetria da 56 + closeup da 55 + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
+name: Destinia iOS Build 58 (diagnostico SLOW_PROFILE do critico + screenfx da 57 + telemetria da 56 + closeup da 55 + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx, muse/destinia/build-58-slow-profile]
     paths:
       - 'ios/TCIProbe/**'
       - 'ios/telemetry/**'
@@ -342,6 +342,8 @@ jobs:
           /tmp/destinia-telemetry-queue-test
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_region_perf_test.cpp -o /tmp/destinia-region-perf-test
           /tmp/destinia-region-perf-test
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_slow_profile_test.cpp -o /tmp/destinia-slow-profile-test
+          /tmp/destinia-slow-profile-test
           node ios/telemetry/sheets_test.js
   build-ipa:
     needs: validate
@@ -661,9 +663,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.57</string>
+            <string>0.5.7.58</string>
             <key>CFBundleVersion</key>
-            <string>57</string>
+            <string>58</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>

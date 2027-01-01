@@ -602,6 +602,15 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             self->_controller.statusLabel.hidden=NO;
         });
     }
+    // Build 58 (diagnostico): SLOW_PROFILE automatico do quadro
+    // lento vai p/ a ponte e p/ o log, sem abrir UI nem mexer no
+    // ritmo. O profile manual (TOP ARM32) continua como antes.
+    if (error[0] && std::strncmp(error,"SLOW_PROFILE",12)==0) {
+        NSString *slowProfile=[NSString stringWithUTF8String:error];
+        _diagnosticLog.add([slowProfile UTF8String]);
+        [_bridge logLine:slowProfile];
+        NSLog(@"%@",slowProfile);
+    }
     const auto prepared=std::chrono::steady_clock::now();
     const double armMs=std::chrono::duration<double,std::milli>(
         emulationFinished-tickStart).count();

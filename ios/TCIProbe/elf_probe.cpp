@@ -45,6 +45,62 @@ struct ActiveGame {
     }
 };
 std::unique_ptr<ActiveGame> activeGame;
+
+// Build 58 (diagnostico): funcoes observadas p/ o SLOW_PROFILE.
+// Caminho do critico inteiro: acerto, efeito, desenho e tela, mais
+// os suspeitos de carregamento. Rotulo curto p/ caber na ponte.
+const std::pair<const char *,const char *> kSlowProfileFunctions[]={
+    {"GameCanvas_mRun","mRun"},
+    {"GameCanvas_mPaint","mPaint"},
+    {"checkMonsterBeaten","checkBeaten"},
+    {"heroHitProc","heroHit"},
+    {"addEffData","addEffData"},
+    {"procEffData","procEffData"},
+    {"drawEffNum","drawEffNum"},
+    {"drawAGDImageT","drawAGD"},
+    {"Grp_drawClipWImageP","drawClip"},
+    {"Grp_drawSimpleClipWImageP","simpleClip"},
+    {"Grp_drawWPNImage2","drawWPN2"},
+    {"Grp_drawWPNImage","drawWPN"},
+    {"Grp_drawExpandWImageP","expandW"},
+    {"Grp_drawWImageP","drawWImageP"},
+    {"Grp_drawWImage","drawWImage"},
+    {"Grp_closeupScreen2","closeup"},
+    {"Grp_brightScreen","bright"},
+    {"Grp_darkScreen","dark"},
+    {"Grp_grayScreen","gray"},
+    {"Grp_blurScreen","blur"},
+    {"Grp_fillRect","fillRect"},
+    {"Grp_changeRGBValChange","changeRGB"},
+    {"ALPHA16","ALPHA16"},
+    {"_Grp_drawAura16","aura16"},
+    {"_Grp_drawAlpha16","alpha16draw"},
+    {"_Grp_drawScreen16","screen16"},
+    {"_Grp_drawAlpScreen16","alpScreen16"},
+    {"_Grp_drawAlpMultiply16","alpMultiply"},
+    {"_Grp_drawAlpDodge16","alpDodge"},
+    {"_Grp_drawDodge16","dodge16"},
+    {"Map_drawBuff","drawBuff"},
+    {"_drawMiniMap","miniMap"},
+    {"sortDrawObject","sortDraw"},
+    {"drawMapAniObject","mapAni"},
+    {"GameUI_drawStatus","uiStatus"},
+    {"GameUI_drawQuickSlot","uiQuick"},
+    {"Font_drawSimpleStringChar","fontChar"},
+    {"_setFontBuf","setFontBuf"},
+    {"procMonster","procMonster"},
+    {"moveMonster","moveMonster"},
+    {"Img_loadWPN","loadWPN"},
+    {"IO_loadRes","loadRes"},
+    {"Zlib_inflate","inflate"},
+    {"WImg_loadNewWMBs","loadWMBs"},
+    {"getEffectTotalImages","effImages"},
+};
+constexpr std::size_t kSlowProfileCount=
+    sizeof(kSlowProfileFunctions)/sizeof(kSlowProfileFunctions[0]);
+static_assert(kSlowProfileCount<=
+              destinia_slow_profile::kMaxFunctions,
+              "lista do SLOW_PROFILE estourou o teto");
 }
 
 static int destinia_probe_impl(
@@ -868,6 +924,27 @@ static int destinia_probe_impl(
                         std::to_string(regionEntries.size())+"/"+
                         std::to_string(regions.size())+" simbolos)");
             }
+            // Build 58 (diagnostico): hooks de entrada do caminho do
+            // critico p/ o SLOW_PROFILE automatico do quadro lento.
+            {
+                std::vector<std::pair<uint32_t,std::size_t>> slowEntries;
+                for (std::size_t i=0;i<kSlowProfileCount;++i) {
+                    for (const auto &symbol:game->exports) {
+                        if (symbol.second==kSlowProfileFunctions[i].first) {
+                            slowEntries.emplace_back(symbol.first,i);
+                            break;
+                        }
+                    }
+                }
+                std::string slowHookError;
+                if (slowEntries.size()!=kSlowProfileCount ||
+                    !game->runtime->enableSlowProfile(
+                        slowEntries,slowHookError))
+                    throw std::runtime_error(
+                        "Slow profile: "+slowHookError+" ("+
+                        std::to_string(slowEntries.size())+"/"+
+                        std::to_string(kSlowProfileCount)+" simbolos)");
+            }
             activeGame=std::move(game);
         } else {
             runtime.reset();
@@ -991,6 +1068,24 @@ extern "C" int destinia_game_step(
     const bool profiling=activeGame->profilePending;
     activeGame->profilePending=false;
     if (profiling) activeGame->runtime->requestGameplayProfile();
+    // Build 58: contadores nativos antes/depois p/ o SLOW_PROFILE
+    // dizer se closeup/drawClip/screenfx rodaram nativos ou cairam
+    // no corpo emulado justo no quadro lento.
+    auto *runtime=activeGame->runtime.get();
+    const uint64_t closeupCalls0=runtime->nativeCloseupCalls();
+    const uint64_t closeupFb0=runtime->nativeCloseupFallbacks();
+    const uint64_t drawClipCalls0=runtime->nativeDrawClipCalls();
+    const uint64_t drawClipFb0=runtime->nativeDrawClipFallbacks();
+    const uint64_t fillCalls0=runtime->nativeFillRectCalls();
+    const uint64_t fillFb0=runtime->nativeFillRectFallbacks();
+    const uint64_t inflateCalls0=runtime->nativeInflateCalls();
+    const uint64_t inflateFb0=runtime->nativeInflateFallbacks();
+    const uint64_t bright0=runtime->nativeBrightScreenCalls();
+    const uint64_t dark0=runtime->nativeDarkScreenCalls();
+    const uint64_t gray0=runtime->nativeGrayScreenCalls();
+    const uint64_t blur0=runtime->nativeBlurScreenCalls();
+    runtime->resetSlowProfileFrame();
+    const auto stepStart=std::chrono::steady_clock::now();
     if (!activeGame->runtime->runGameFrame(
             activeGame->frameAddress, activeGame->nextFrame,
             pixels, delay, error)) {
@@ -998,6 +1093,8 @@ extern "C" int destinia_game_step(
                       activeGame->nextFrame,error.c_str());
         return 0;
     }
+    const double stepMs=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-stepStart).count();
     ++activeGame->nextFrame;
     *nextMs=delay;
     std::memcpy(frameOut,pixels.data(),400u*240u*2u);
@@ -1030,6 +1127,53 @@ extern "C" int destinia_game_step(
                 i+1,static_cast<unsigned long long>(hot[i].second),
                 hot[i].first.c_str());
         }
+        std::snprintf(message,capacity,"%s",report.c_str());
+    } else if (stepMs>=destinia_slow_profile::kReportThresholdMs) {
+        // Build 58: quadro lento sem profile manual vira SLOW_PROFILE
+        // automatico (topo por tempo atribuido + deltas nativos).
+        const auto &slow=runtime->slowProfile();
+        std::string report="SLOW_PROFILE frame="+
+            std::to_string(activeGame->nextFrame-1)+
+            " arm_ms="+std::to_string(static_cast<int>(stepMs))+" top=";
+        bool first=true;
+        for (const std::size_t fn:slow.top(8)) {
+            if (!first) report+=",";
+            first=false;
+            char item[96];
+            std::snprintf(item,sizeof(item),"%s:%.0fms/%llu",
+                kSlowProfileFunctions[fn].second,slow.ms(fn),
+                static_cast<unsigned long long>(slow.calls[fn]));
+            report+=item;
+        }
+        char native[192];
+        std::snprintf(native,sizeof(native),
+            " native=closeup %llu/%llu drawclip %llu/%llu "
+            "fill %llu/%llu inflate %llu/%llu fx b%llu d%llu g%llu bl%llu",
+            static_cast<unsigned long long>(
+                runtime->nativeCloseupCalls()-closeupCalls0),
+            static_cast<unsigned long long>(
+                runtime->nativeCloseupFallbacks()-closeupFb0),
+            static_cast<unsigned long long>(
+                runtime->nativeDrawClipCalls()-drawClipCalls0),
+            static_cast<unsigned long long>(
+                runtime->nativeDrawClipFallbacks()-drawClipFb0),
+            static_cast<unsigned long long>(
+                runtime->nativeFillRectCalls()-fillCalls0),
+            static_cast<unsigned long long>(
+                runtime->nativeFillRectFallbacks()-fillFb0),
+            static_cast<unsigned long long>(
+                runtime->nativeInflateCalls()-inflateCalls0),
+            static_cast<unsigned long long>(
+                runtime->nativeInflateFallbacks()-inflateFb0),
+            static_cast<unsigned long long>(
+                runtime->nativeBrightScreenCalls()-bright0),
+            static_cast<unsigned long long>(
+                runtime->nativeDarkScreenCalls()-dark0),
+            static_cast<unsigned long long>(
+                runtime->nativeGrayScreenCalls()-gray0),
+            static_cast<unsigned long long>(
+                runtime->nativeBlurScreenCalls()-blur0));
+        report+=native;
         std::snprintf(message,capacity,"%s",report.c_str());
     }
     return 1;

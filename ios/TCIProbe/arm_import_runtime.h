@@ -1,6 +1,7 @@
 #pragma once
 #include <unicorn/unicorn.h>
 #include "destinia_region_perf.h"
+#include "destinia_slow_profile.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -83,6 +84,17 @@ public:
     // p/ A/B do custo da propria medicao. Hook de entrada continua (so
     // o relogio/contador param); checkpoint de travamento nao muda.
     void setRegionPerfEnabled(bool enabled);
+    // Build 58 (diagnostico): atribuicao por entrada das funcoes do
+    // caminho do critico, zerada a cada quadro; o elf_probe le o topo
+    // quando o quadro passa do limiar e manda SLOW_PROFILE p/ a ponte.
+    // entries = (endereco, indice na lista do elf_probe).
+    bool enableSlowProfile(
+        const std::vector<std::pair<uint32_t, std::size_t>> &entries,
+        std::string &error);
+    void resetSlowProfileFrame();
+    const destinia_slow_profile::SlowProfile &slowProfile() const {
+        return slowProfile_;
+    }
     bool regionPerfEnabled() const {
         return regionPerfEnabled_.load(std::memory_order_relaxed);
     }
@@ -135,6 +147,7 @@ private:
     static void onProfileBlock(uc_engine *, uint64_t, uint32_t, void *);
     static void onStallFunctionEntry(uc_engine *, uint64_t, uint32_t, void *);
     static void onRegionEntry(uc_engine *, uint64_t, uint32_t, void *);
+    static void onSlowProfileEntry(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastFillRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastFillRect(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDrawClip(uc_engine *, uint64_t, uint32_t, void *);
@@ -194,6 +207,9 @@ private:
     std::vector<uc_hook> regionEntryHooks_;
     std::map<uint32_t, std::size_t> regionByPc_;
     destinia_region_perf::RegionPerf regionPerf_;
+    std::vector<uc_hook> slowProfileEntryHooks_;
+    std::map<uint32_t, std::size_t> slowProfileByPc_;
+    destinia_slow_profile::SlowProfile slowProfile_;
     std::atomic<bool> regionPerfEnabled_{true};
     uc_hook fastFillHook_ = 0;
     uc_hook fastFillRectHook_ = 0;
