@@ -1,7 +1,7 @@
-name: Destinia iOS Build 60 (viewport larga sem barras pretas + simpleClip inteiro + screenfx da 57 + telemetria da 56 + closeup da 55 + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
+name: Destinia iOS Build 61 (viewport na safe area sem Dynamic Island no HUD + viewport larga da 60 + simpleClip inteiro + screenfx da 57 + telemetria da 56 + closeup da 55 + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx, muse/destinia/build-58-slow-profile, muse/destinia/build-59-simpleclip, muse/destinia/build-60-viewport]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx, muse/destinia/build-58-slow-profile, muse/destinia/build-59-simpleclip, muse/destinia/build-60-viewport, muse/destinia/build-61-safe-area]
     paths:
       - 'ios/TCIProbe/**'
       - 'ios/telemetry/**'
@@ -267,7 +267,7 @@ jobs:
           grep -Eq 'ARM32_NATIVE_SIMPLECLIP rows=[0-9]+ calls=[1-9]' /tmp/simpleclip-native.log
           echo "Grp_drawSimpleClipWImageP inteiro: 50/50 quadros identicos ao original"
 
-      - name: Viewport larga 520x240 sem barras pretas (build 60)
+      - name: Viewport larga 520x240 + safe area (builds 60/61)
         run: |
           set -euo pipefail
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_viewport_test.cpp -o /tmp/destinia-viewport-test
@@ -698,9 +698,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.60</string>
+            <string>0.5.7.61</string>
             <key>CFBundleVersion</key>
-            <string>60</string>
+            <string>61</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>

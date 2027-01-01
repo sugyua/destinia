@@ -4,6 +4,26 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 61 (0.5.7.61) — 01/01/2027
+
+- Safe area em landscape: na build 60 (aprovada, 15,8 FPS) a
+  Dynamic Island cobria o canto esquerdo do HUD (LV/HP). A
+  viewport inteira passa a ficar dentro da safe area do aparelho:
+  a largura do jogo vem da proporcao da area segura
+  (safeAreaInsets reais em runtime, sem assumir modelo; ex.
+  932x430 com insets L59/R59/B21 -> area 814x409 -> 478x240) e a
+  imagem e apresentada encaixada nela, com o toque mapeando pelo
+  mesmo retangulo. Mundo/HUD/menus/hitboxes fora da Dynamic
+  Island e dos cantos arredondados, margem so a da safe area (sem
+  voltar as barras pretas grandes), zoom out mantido na proporcao
+  da area util e area de desenho menor que a da 60 (478 vs 520).
+  Aparelho sem Dynamic Island/notch (insets zero) nao muda; com
+  largura 400 o quadro segue identico ao da build 59. A ponte
+  registra viewport + insets capturados na abertura.
+- Prova: teste puro da viewport estendido (safe area/encaixe/
+  abertura em retrato/sem insets) e os 50 quadros 520x240 + hashes
+  400x240 do CI como conferencia.
+
 ## Build 60 (0.5.7.60) — 01/01/2027
 
 - Viewport larga sem barras pretas, do mesmo jeito do PC

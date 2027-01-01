@@ -35,6 +35,89 @@ inline int32_t widthForScreen(double screenW, double screenH) {
     return width;
 }
 
+// Build 61: a viewport inteira (mundo + HUD/menus/hitboxes, que o
+// jogo desenha nas bordas do framebuffer) fica dentro da safe area
+// do aparelho em landscape. Na build 60 a largura vinha da tela
+// inteira e a Dynamic Island cobria o canto do HUD (LV/HP). Agora a
+// largura vem da area segura (safeAreaInsets reais em runtime, sem
+// assumir modelo) e a imagem e apresentada encaixada nela: margem
+// so a da safe area, sem voltar as barras pretas grandes, zoom out
+// mantido na proporcao da area util. Aparelho sem Dynamic Island/
+// notch (insets zero) nao muda nada.
+struct Insets {
+    double left = 0, top = 0, right = 0, bottom = 0;
+};
+
+// Tamanho da area segura em landscape a partir dos bounds/insets
+// atuais. Se o app ainda estiver em retrato na abertura (a janela
+// gira p/ landscape em seguida), a lateral em landscape e a altura
+// da Dynamic Island/notch (inset superior em retrato) dos dois
+// lados; a altura usa o lado menor inteiro (o inset inferior em
+// landscape so aparece apos girar e o encaixe final absorve a
+// diferenca com uma margem minima dentro da area segura).
+inline void safeSizeForLandscape(double boundsW, double boundsH,
+                                 Insets insets, double &safeW,
+                                 double &safeH) {
+    if (boundsW <= 0 || boundsH <= 0) {
+        safeW = 0;
+        safeH = 0;
+        return;
+    }
+    if (boundsW >= boundsH) { // ja em landscape: insets reais
+        safeW = boundsW - insets.left - insets.right;
+        safeH = boundsH - insets.top - insets.bottom;
+    } else { // retrato na abertura: deriva o landscape
+        double side = insets.top;
+        if (insets.left > side) side = insets.left;
+        if (insets.right > side) side = insets.right;
+        safeW = boundsH - 2 * side;
+        safeH = boundsW;
+    }
+    if (safeW < 0) safeW = 0;
+    if (safeH < 0) safeH = 0;
+}
+
+// Largura do jogo p/ a area segura: mesma conta da build 60, mas
+// sobre a area util em vez da tela inteira.
+inline int32_t widthForSafeArea(double safeW, double safeH) {
+    return widthForScreen(safeW, safeH);
+}
+
+// Retangulo de apresentacao: framebuffer gameW x gameH encaixado
+// (aspect fit, centrado) dentro da safe area dos bounds. Com
+// insets zero e o encaixe na tela inteira da build 60.
+struct FitRect {
+    double x = 0, y = 0, w = 0, h = 0, scale = 0;
+};
+
+inline FitRect fitInSafeArea(double boundsW, double boundsH,
+                             Insets insets, double gameW,
+                             double gameH) {
+    FitRect r;
+    if (boundsW <= 0 || boundsH <= 0 || gameW <= 0 || gameH <= 0)
+        return r;
+    double left = insets.left > 0 ? insets.left : 0;
+    double top = insets.top > 0 ? insets.top : 0;
+    double right = insets.right > 0 ? insets.right : 0;
+    double bottom = insets.bottom > 0 ? insets.bottom : 0;
+    double safeW = boundsW - left - right;
+    double safeH = boundsH - top - bottom;
+    if (safeW <= 0 || safeH <= 0) { // insets invalidos: tela inteira
+        left = top = 0;
+        safeW = boundsW;
+        safeH = boundsH;
+    }
+    double scale = safeW / gameW;
+    const double scaleH = safeH / gameH;
+    if (scaleH < scale) scale = scaleH;
+    r.scale = scale;
+    r.w = gameW * scale;
+    r.h = gameH * scale;
+    r.x = left + (safeW - r.w) / 2;
+    r.y = top + (safeH - r.h) / 2;
+    return r;
+}
+
 // Camera de um eixo quando o mapa e menor que a viewport: negativa,
 // centrando o mapa (mesma conta do PC: (dimensao - tela) / 2).
 // Devolve false quando o eixo nao precisa centralizar (mapa cobre a

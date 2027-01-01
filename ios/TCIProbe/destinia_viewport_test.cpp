@@ -59,10 +59,63 @@ int main() {
     r = mapRect(0, 0, 0, 0, 520, 240);
     check(r.coversAll, "mapa nao carregado nao pinta");
 
+    // Build 61: safe area em landscape (Dynamic Island). Exemplo
+    // 932x430 com insets L59 R59 B21: area segura 814x409, largura
+    // 478 (zoom out mantido, menor que os 520 da tela inteira) e a
+    // imagem encaixada dentro da area segura, sem cobrir o HUD.
+    {
+        double safeW = 0, safeH = 0;
+        safeSizeForLandscape(932, 430, {59, 0, 59, 21}, safeW, safeH);
+        check(safeW == 814 && safeH == 409, "safe 932x430 -> 814x409");
+        check(widthForSafeArea(safeW, safeH) == 478,
+              "largura da safe area -> 478");
+        FitRect fit = fitInSafeArea(932, 430, {59, 0, 59, 21}, 478, 240);
+        check(fit.x >= 59 && fit.x + fit.w <= 932 - 59 + 0.01 &&
+                  fit.y >= 0 && fit.y + fit.h <= 430 - 21 + 0.01,
+              "imagem dentro da safe area (HUD fora da ilha)");
+        check(fit.w > 800 && fit.h > 400,
+              "margem so a da safe area, sem barra preta grande");
+    }
+    // Abertura em retrato: deriva o landscape do inset superior.
+    {
+        double safeW = 0, safeH = 0;
+        safeSizeForLandscape(430, 932, {0, 59, 0, 34}, safeW, safeH);
+        check(safeW == 814 && safeH == 430,
+              "retrato na abertura deriva safe landscape");
+        check(widthForSafeArea(safeW, safeH) == 454,
+              "largura derivada -> 454");
+        // Encaixe final na safe area real continua dentro dela.
+        FitRect fit = fitInSafeArea(932, 430, {59, 0, 59, 21}, 454, 240);
+        check(fit.x >= 59 && fit.x + fit.w <= 932 - 59 + 0.01 &&
+                  fit.y + fit.h <= 430 - 21 + 0.01,
+              "encaixe derivado dentro da safe area real");
+    }
+    // Sem Dynamic Island/notch (insets zero): nada muda vs build 60.
+    {
+        double safeW = 0, safeH = 0;
+        safeSizeForLandscape(800, 480, {0, 0, 0, 0}, safeW, safeH);
+        check(safeW == 800 && safeH == 480 &&
+                  widthForSafeArea(safeW, safeH) == 400,
+              "sem insets 800x480 -> 400 (quadro da 59)");
+        FitRect fit = fitInSafeArea(800, 480, {0, 0, 0, 0}, 400, 240);
+        check(fit.x == 0 && fit.y == 0 && fit.w == 800 && fit.h == 480,
+              "sem insets encaixe = tela inteira");
+        safeSizeForLandscape(932, 430, {0, 0, 0, 0}, safeW, safeH);
+        check(widthForSafeArea(safeW, safeH) ==
+                  widthForScreen(932, 430),
+              "sem insets largura = build 60");
+    }
+    // Insets invalidos nao quebram o encaixe.
+    {
+        FitRect fit = fitInSafeArea(932, 430, {900, 0, 900, 0}, 478, 240);
+        check(fit.w > 0 && fit.h > 0 && fit.x >= 0 && fit.y >= 0,
+              "insets invalidos caem p/ tela inteira");
+    }
+
     if (failures) {
         std::printf("%d falha(s)\n", failures);
         return 1;
     }
-    std::printf("PASSOU: viewport larga (largura/centro/tile/margem).\n");
+    std::printf("PASSOU: viewport larga + safe area (largura/centro/tile/margem/encaixe).\n");
     return 0;
 }

@@ -43,16 +43,54 @@ extern "C" int destinia_game_safe_save_event(char *out,size_t capacity);
 static constexpr size_t kHeight=240;
 // Build 60: largura do jogo na proporcao da tela real (altura 240,
 // ~520 num iPhone 2,17:1), igual ao zoom out do PC: mais mundo nas
-// laterais, sem barras pretas, sem esticar/cortar. Calculada uma
-// vez da tela (sem assumir modelo); 400 se a tela for 5:3 ou menor.
+// laterais, sem barras pretas, sem esticar/cortar.
+// Build 61: a proporcao e a da SAFE AREA em landscape, nao a da
+// tela inteira, e a imagem e apresentada encaixada na safe area —
+// na 60 a Dynamic Island cobria o canto esquerdo do HUD (LV/HP).
+// Mundo/HUD/menus/hitboxes ficam todos dentro da area segura, com
+// margem so a dos insets reais do aparelho em runtime (sem assumir
+// modelo); aparelho sem Dynamic Island/notch nao muda. Os insets
+// sao capturados uma vez, com a view ja na janela, antes de abrir
+// o jogo; a apresentacao/toque usam os insets vivos a cada layout.
+static BOOL DestiniaSafeAreaCaptured=NO;
+static CGSize DestiniaCapturedBounds=CGSizeZero;
+static UIEdgeInsets DestiniaCapturedInsets=UIEdgeInsetsZero;
+static void DestiniaCaptureSafeArea(UIView *view) {
+    if (DestiniaSafeAreaCaptured || !view.window) return;
+    DestiniaCapturedBounds=view.bounds.size;
+    DestiniaCapturedInsets=view.safeAreaInsets;
+    DestiniaSafeAreaCaptured=YES;
+}
+static destinia_viewport::Insets DestiniaInsets(UIEdgeInsets insets) {
+    return {insets.left,insets.top,insets.right,insets.bottom};
+}
 static size_t DestiniaGameWidth(void) {
     static size_t width=0;
     if (!width) {
-        const CGSize screen=[UIScreen mainScreen].bounds.size;
-        width=static_cast<size_t>(destinia_viewport::widthForScreen(
-            screen.width,screen.height));
+        double safeW=0,safeH=0;
+        if (DestiniaSafeAreaCaptured) {
+            destinia_viewport::safeSizeForLandscape(
+                DestiniaCapturedBounds.width,DestiniaCapturedBounds.height,
+                DestiniaInsets(DestiniaCapturedInsets),safeW,safeH);
+        } else { // reserva: sem captura, proporcao da tela (build 60)
+            const CGSize screen=[UIScreen mainScreen].bounds.size;
+            safeW=screen.width;
+            safeH=screen.height;
+        }
+        width=static_cast<size_t>(destinia_viewport::widthForSafeArea(
+            safeW,safeH));
     }
     return width;
+}
+// Retangulo onde o framebuffer aparece na tela: encaixado na safe
+// area (build 61). Layout e toque usam o mesmo retangulo.
+static CGRect DestiniaPictureRect(CGRect bounds,UIEdgeInsets insets) {
+    const auto fit=destinia_viewport::fitInSafeArea(
+        bounds.size.width,bounds.size.height,DestiniaInsets(insets),
+        static_cast<double>(DestiniaGameWidth()),
+        static_cast<double>(kHeight));
+    return CGRectMake(bounds.origin.x+fit.x,bounds.origin.y+fit.y,
+                      fit.w,fit.h);
 }
 static size_t DestiniaFrameBytes(void) {
     return DestiniaGameWidth()*kHeight*2;
@@ -141,8 +179,9 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.activeTouches=[NSMutableDictionary dictionary];
 
     self.gameView=[[UIImageView alloc] initWithFrame:self.view.bounds];
-    self.gameView.autoresizingMask=
-        UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+    // Build 61: o frame e o retangulo da safe area, posto a cada
+    // viewDidLayoutSubviews (sem autoresizing p/ nao brigar com ele).
+    self.gameView.autoresizingMask=UIViewAutoresizingNone;
     self.gameView.contentMode=UIViewContentModeScaleAspectFit;
     self.gameView.userInteractionEnabled=NO;
     [self.view addSubview:self.gameView];
@@ -234,24 +273,26 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)requestReport { if (self.reportCallback) self.reportCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    DestiniaCaptureSafeArea(self.view);
     CGRect safe=self.view.safeAreaLayoutGuide.layoutFrame;
-    CGRect bounds=self.gameView.frame;
-    const CGFloat gameW=static_cast<CGFloat>(DestiniaGameWidth());
-    CGFloat scale=MIN(bounds.size.width/gameW,bounds.size.height/240.0);
-    CGRect picture=CGRectMake(CGRectGetMidX(bounds)-gameW/2*scale,CGRectGetMidY(bounds)-120*scale,gameW*scale,240*scale);
-    CGRect right=CGRectIntersection(safe,CGRectMake(CGRectGetMaxX(picture),bounds.origin.y,MAX(0,CGRectGetMaxX(bounds)-CGRectGetMaxX(picture)),bounds.size.height));
-    CGRect left=CGRectIntersection(safe,CGRectMake(bounds.origin.x,bounds.origin.y,MAX(0,CGRectGetMinX(picture)-bounds.origin.x),bounds.size.height));
-    CGRect strip=CGRectIsNull(right)?CGRectZero:right;
-    if (!CGRectIsNull(left) && left.size.width>strip.size.width) strip=left;
-    // Build 60: sem barras laterais nao ha faixa p/ o FPS; ele vai
-    // pequeno no canto superior esquerdo, sobre o jogo (so aparece
-    // quando o diagnostico liga, como antes).
-    if (strip.size.width>=32 && strip.size.height>=24) {
-        self.fpsLabel.hidden=NO;
-        self.fpsLabel.frame=CGRectMake(strip.origin.x+2,strip.origin.y+6,MAX(0,strip.size.width-4),18);
+    // Build 61: imagem encaixada na safe area — nada do jogo sob a
+    // Dynamic Island nem sob os cantos arredondados. Antes da
+    // captura (view fora da janela) nao chama DestiniaGameWidth p/
+    // nao travar a largura no fallback da tela inteira.
+    CGRect picture=DestiniaSafeAreaCaptured
+        ? DestiniaPictureRect(self.view.bounds,self.view.safeAreaInsets)
+        : self.view.bounds;
+    self.gameView.frame=picture;
+    // FPS (diagnostico): na margem esquerda fora da safe area quando
+    // ela existe, sem cobrir o HUD; sem margem, pequeno no topo.
+    const CGFloat margin=CGRectGetMinX(picture)-CGRectGetMinX(self.view.bounds);
+    self.fpsLabel.hidden=NO;
+    if (margin>=40) {
+        self.fpsLabel.frame=CGRectMake(
+            CGRectGetMinX(self.view.bounds)+2,6,margin-4,18);
     } else {
-        self.fpsLabel.hidden=NO;
-        self.fpsLabel.frame=CGRectMake(safe.origin.x+2,safe.origin.y+2,64,18);
+        self.fpsLabel.frame=CGRectMake(
+            CGRectGetMidX(safe)-32,safe.origin.y+2,64,18);
     }
     const CGFloat buttonY=safe.origin.y+48;
     // Fase 5: a fileira de diagnostico centraliza so os botoes visiveis
@@ -285,12 +326,15 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 
 - (void)forwardTouches:(NSSet<UITouch *> *)touches type:(int)type {
     if (!self.touchCallback) return;
-    const CGSize size=self.view.bounds.size;
     const CGFloat gameW=static_cast<CGFloat>(DestiniaGameWidth());
-    const CGFloat scale=MIN(size.width/gameW,size.height/kHeight);
+    // Build 61: toque mapeia pelo mesmo retangulo da safe area onde
+    // a imagem esta (hitboxes alinhadas com o HUD visivel).
+    const CGRect picture=DestiniaPictureRect(self.view.bounds,
+                                             self.view.safeAreaInsets);
+    const CGFloat scale=picture.size.width/gameW;
     if (scale<=0) return;
-    const CGFloat left=(size.width-gameW*scale)/2;
-    const CGFloat top=(size.height-kHeight*scale)/2;
+    const CGFloat left=picture.origin.x;
+    const CGFloat top=picture.origin.y;
     // Fase 5: encaminha TODOS os dedos do conjunto, nao so um. Antes, so
     // [touches anyObject] chegava ao jogo — segurar um botao virtual e
     // tocar outro ao mesmo tempo perdia um dos dois. O controle fisico ja
@@ -1219,7 +1263,8 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _lastPresentedCount=0;
     _identicalFrames=0;
     _lastUiQueueDelayUs.store(0);
-    _reusablePixels.resize(DestiniaFrameBytes());
+    // Build 61: _reusablePixels so dimensiona depois de capturar a
+    // safe area (a largura do jogo depende dela).
     _ready=false;
     _frameIndex=0;
     _measureStarted=std::chrono::steady_clock::now();
@@ -1245,6 +1290,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     self.window=[[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController=_controller;
     [self.window makeKeyAndVisible];
+    // Build 61: captura os safeAreaInsets reais com a view ja na
+    // janela, antes de qualquer uso da largura do jogo.
+    [_controller.view layoutIfNeeded];
+    DestiniaCaptureSafeArea(_controller.view);
+    _reusablePixels.resize(DestiniaFrameBytes());
 
     // Fase 2: som nativo. A pasta res/raw entra no IPA pelo workflow
     // (cp -R game/res/raw "$APP/res/raw"); sem ela o gerenciador fica
@@ -1322,9 +1372,13 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         return [owner handleBridgeAction:action params:params];
     }];
     [_bridge logLine:[NSString stringWithFormat:
-        @"BRIDGE start build=%ld version=%@ viewport=%zux240",
+        @"BRIDGE start build=%ld version=%@ viewport=%zux240 "
+        @"safe_insets=L%.0f T%.0f R%.0f B%.0f bounds=%.0fx%.0f",
         (long)DestiniaBuildNumber(),DestiniaBundleVersion(),
-        DestiniaGameWidth()]];
+        DestiniaGameWidth(),
+        DestiniaCapturedInsets.left,DestiniaCapturedInsets.top,
+        DestiniaCapturedInsets.right,DestiniaCapturedInsets.bottom,
+        DestiniaCapturedBounds.width,DestiniaCapturedBounds.height]];
     [self startFreezeMonitor];
     _controller.touchCallback = sendTouchAction;
     DestiniaGameControllerBridge::instance().setViewportWidth(
