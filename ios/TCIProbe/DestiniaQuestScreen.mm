@@ -45,12 +45,14 @@ BOOL DestiniaQuestTrackerLoadEnabled(void) {
 
     _titleView = DestiniaPixelLabel(@"MISSAO", DestiniaOrange(), 3);
     [_panel addSubview:_titleView];
-    for (UIImageView **slot in {&_titleScrollLeft, &_titleScrollRight}) {
-        *slot = [[UIImageView alloc]
-            initWithImage:DestiniaPixelIcon(DestiniaIconScroll(), 3)];
-        (*slot).layer.magnificationFilter = kCAFilterNearest;
-        (*slot).contentMode = UIViewContentModeTopLeft;
-        [_panel addSubview:*slot];
+    _titleScrollLeft = [[UIImageView alloc]
+        initWithImage:DestiniaPixelIcon(DestiniaIconScroll(), 3)];
+    _titleScrollRight = [[UIImageView alloc]
+        initWithImage:DestiniaPixelIcon(DestiniaIconScroll(), 3)];
+    for (UIImageView *scroll in @[_titleScrollLeft, _titleScrollRight]) {
+        scroll.layer.magnificationFilter = kCAFilterNearest;
+        scroll.contentMode = UIViewContentModeTopLeft;
+        [_panel addSubview:scroll];
     }
 
     _toggleButton = [[DestiniaGameButton alloc]
