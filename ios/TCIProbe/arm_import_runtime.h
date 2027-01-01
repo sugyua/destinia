@@ -35,6 +35,8 @@ public:
     bool enableNativeFillRect(uint32_t imageBase, std::string &error);
     // Build 53: Grp_drawClipWImageP inteiro (todos os drawOp) + aura.
     bool enableNativeDrawClip(uint32_t imageBase, std::string &error);
+    // Build 54: Zlib_inflate inteiro em nativo (recursos ZCP).
+    bool enableNativeInflate(uint32_t imageBase, std::string &error);
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
     bool enableNativeSimpleClipRow(uint32_t imageBase, std::string &error);
@@ -111,6 +113,10 @@ public:
     uint64_t nativeDrawClipFallbacks() const {
         return nativeDrawClipFallbacks_;
     }
+    uint64_t nativeInflateCalls() const { return nativeInflateCalls_; }
+    uint64_t nativeInflateFallbacks() const {
+        return nativeInflateFallbacks_;
+    }
     uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
     uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
     uint64_t nativePxlMultiplyCalls() const { return nativePxlMultiplyCalls_; }
@@ -126,6 +132,7 @@ private:
     static void onFastFillRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastFillRect(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDrawClip(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastInflate(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSimpleClipRow(uc_engine *, uint64_t, uint32_t, void *);
@@ -211,6 +218,13 @@ private:
     uint64_t nativeDrawClipFallbacks_ = 0;
     std::vector<uint8_t> drawClipIndices_;
     std::vector<uint16_t> drawClipRegion_;
+    // Build 54: Zlib_inflate (+0xd904). Struct Mem do convidado:
+    // [0]=handle, [4]=tamanho, [8]=ponteiro de dados, [12]=cursor.
+    uc_hook fastInflateHook_ = 0;
+    uint64_t nativeInflateCalls_ = 0;
+    uint64_t nativeInflateFallbacks_ = 0;
+    std::vector<uint8_t> inflateSrc_;
+    std::vector<uint8_t> inflateOut_;
     uc_hook fastSpriteHook_ = 0;
     uc_hook fastDodgeHook_ = 0;
     uc_hook fastSimpleClipHook_ = 0;

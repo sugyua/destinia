@@ -4,6 +4,27 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 54 (0.5.7.54) — 01/01/2027
+
+- Zlib_inflate inteiro em nativo: a ponte da build 53 mediu as
+  travadas restantes (troca de menu com quadro de ate ~8,9 s,
+  golpe critico caindo p/ 1-4 FPS, inicio/fim de cutscene a
+  1-2 FPS por ~2 s) e o perfil da transicao apontou
+  Zlib_readBits/Img_loadWPN — ao trocar de tela o jogo carrega
+  recursos "ZCP" (cabecalho de 12 bytes + stream zlib) e
+  descomprime tudo em ARM32 emulado num quadro so. Agora um
+  hook na entrada de Zlib_inflate (+0xd904) valida
+  cabecalho/tamanhos, descomprime em C++ (Adler conferido,
+  tamanho exato) e volta pelo LR; qualquer desvio cai p/ o
+  corpo emulado original. Gameplay normal da 53 (14,4-15,6
+  FPS), ponte, save e updates 4/5 intactos/desligados; meta
+  16 FPS / 62,5 ms.
+- Prova: teste diferencial do inflate (vetores
+  stored/fixed/dynamic + assets ZCP reais title/menubg/
+  effect_bsword/crieff/touch_ok com tamanho e hash conferidos)
+  e quadros com hash identico ao original no CI (50 no
+  validate, 360 no ARM32 tests).
+
 ## Build 53 (0.5.7.53) — 01/01/2027
 
 - Grp_drawClipWImageP inteiro em nativo (todos os drawOp 0-22 e o

@@ -2,6 +2,7 @@
 #include "DestiniaSound.h"
 #include "destinia_fillrect.h"
 #include "destinia_drawclip.h"
+#include "destinia_inflate.h"
 #include "destinia_screenfx.h"
 #include "destinia_single_mode.h"
 #include "stall_watchdog.h"
@@ -414,6 +415,92 @@ void ArmImportRuntime::onFastFillRect(
                        &scratch.mixed,sizeof(scratch.mixed));
     }
     done();
+}
+
+
+// Build 54: Zlib_inflate (+0xd904) inteiro em nativo.
+//
+// IO_loadRes (+0xd958) carrega o recurso, reconhece "ZCP\0" +
+// u32 comprimido + u32 descomprimido e chama Zlib_inflate(src,
+// dst) com structs Mem ([0]=handle [4]=tamanho [8]=dados
+// [12]=cursor). Era o custo das travadas de troca de menu,
+// golpe critico e inicio/fim de cutscene: DEFLATE emulado num
+// quadro so (ate ~8,9 s na ponte da build 53).
+//
+// Hook na entrada sem remendar: valida cabecalho/tamanhos,
+// descomprime com destinia_inflate.h (Adler conferido, tamanho
+// exato) e escreve no destino; qualquer desvio cai p/ o corpo
+// emulado original sem tocar em nada.
+bool ArmImportRuntime::enableNativeInflate(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry=imageBase+0x0000d904u;
+    uint16_t op0=0,op1=0;
+    uint32_t literal=0,gotOffset=0;
+    if (!readBytes(entry,&op0,sizeof(op0)) ||
+        !readBytes(entry+2,&op1,sizeof(op1)) ||
+        !readBytes(imageBase+0xd950u,&literal,sizeof(literal)) ||
+        !readBytes(imageBase+0xd954u,&gotOffset,sizeof(gotOffset)) ||
+        op0!=0xb510u || op1!=0x4b12u ||
+        literal!=0x000367bau || gotOffset!=0x1e8u) {
+        error="Zlib_inflate: assinatura Thumb inesperada";
+        return false;
+    }
+    const uc_err e=uc_hook_add(
+        uc_,&fastInflateHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastInflate),this,entry,entry);
+    if (e!=UC_ERR_OK) {
+        error=std::string("Zlib_inflate hook: ")+uc_strerror(e);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastInflate(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t srcStruct=0,dstStruct=0,lr=0;
+    if (!rt->readReg(UC_ARM_REG_R0,srcStruct) ||
+        !rt->readReg(UC_ARM_REG_R1,dstStruct) ||
+        !rt->readReg(UC_ARM_REG_LR,lr)) {
+        ++rt->nativeInflateFallbacks_;
+        return;
+    }
+    auto fallback=[&]() { ++rt->nativeInflateFallbacks_; };
+    uint32_t src[4]={},dst[4]={};
+    if (!rt->readBytes(srcStruct,src,sizeof(src)) ||
+        !rt->readBytes(dstStruct,dst,sizeof(dst))) {
+        fallback();
+        return;
+    }
+    // Tamanhos plausiveis e ponteiros de dados presentes.
+    if (!src[2] || !dst[2] || src[1]<18u || src[1]>0x1000000u ||
+        dst[1]==0 || dst[1]>0x1000000u) {
+        fallback();
+        return;
+    }
+    rt->inflateSrc_.resize(src[1]);
+    if (!rt->readBytes(src[2],rt->inflateSrc_.data(),src[1])) {
+        fallback();
+        return;
+    }
+    const uint8_t *data=rt->inflateSrc_.data();
+    if (std::memcmp(data,"ZCP\0",4)!=0) { fallback(); return; }
+    const uint32_t comp=data[4]|(data[5]<<8)|(data[6]<<16)|
+        (static_cast<uint32_t>(data[7])<<24);
+    const uint32_t decomp=data[8]|(data[9]<<8)|(data[10]<<16)|
+        (static_cast<uint32_t>(data[11])<<24);
+    if (comp!=src[1]-12u || decomp!=dst[1]) { fallback(); return; }
+    if (!destinia_inflate::zlibDecompress(
+            data+12,comp,decomp,rt->inflateOut_)) {
+        fallback();
+        return;
+    }
+    if (!rt->writeBytes(dst[2],rt->inflateOut_.data(),decomp)) {
+        rt->fail("Zlib_inflate: escrita do destino falhou");
+        return;
+    }
+    ++rt->nativeInflateCalls_;
+    rt->writeReg(UC_ARM_REG_PC,lr);
 }
 
 // Build 53: Grp_drawClipWImageP (+0xbb90) inteiro em nativo. Antes

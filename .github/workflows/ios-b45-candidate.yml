@@ -1,7 +1,7 @@
-name: Destinia iOS Build 53 (Grp_drawClipWImageP inteiro nativo + fillRect da 52 + ponte da 51)
+name: Destinia iOS Build 54 (Zlib_inflate nativo + drawClip da 53 + fillRect da 52 + ponte da 51)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate]
     paths:
       - 'ios/TCIProbe/**'
       - 'ios/telemetry/**'
@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: destinia-b53-candidate
+  group: destinia-b54-candidate
   cancel-in-progress: true
 
 jobs:
@@ -245,6 +245,27 @@ jobs:
           grep 'ARM32_NATIVE_DRAWCLIP' /tmp/drawclip-native.log
           grep -Eq 'ARM32_NATIVE_DRAWCLIP calls=[1-9]' /tmp/drawclip-native.log
           echo "Grp_drawClipWImageP inteiro: 50/50 quadros identicos ao original"
+
+      - name: Inflate nativo igual ao original (assets ZCP + hash de quadros)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_inflate_test.cpp -o /tmp/destinia-inflate-test
+          /tmp/destinia-inflate-test game/assets
+          DESTINIA_HASH_FRAMES=1 DESTINIA_PROBE_FRAMES=50 \
+            /tmp/destinia_probe_host_test game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/inflate-base.log
+          cp /tmp/destinia-frame.ppm /tmp/inflate-baseline.ppm
+          DESTINIA_HASH_FRAMES=1 DESTINIA_FAST_INFLATE=1 DESTINIA_PROBE_FRAMES=50 \
+            /tmp/destinia_probe_host_test game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/inflate-native.log
+          cmp /tmp/inflate-baseline.ppm /tmp/destinia-frame.ppm
+          grep '^ARM32_FRAME_HASH' /tmp/inflate-base.log > /tmp/inflate-hashes-base.txt
+          grep '^ARM32_FRAME_HASH' /tmp/inflate-native.log > /tmp/inflate-hashes-native.txt
+          test "$(wc -l < /tmp/inflate-hashes-base.txt)" -eq 50
+          cmp /tmp/inflate-hashes-base.txt /tmp/inflate-hashes-native.txt
+          grep 'ARM32_NATIVE_INFLATE' /tmp/inflate-native.log
+          grep -Eq 'ARM32_NATIVE_INFLATE calls=[1-9]' /tmp/inflate-native.log
+          echo "Zlib_inflate nativo: 50/50 quadros identicos ao original"
 
       - name: Test diagnostic report buffer and frame pacing
         run: |
@@ -595,9 +616,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.53</string>
+            <string>0.5.7.54</string>
             <key>CFBundleVersion</key>
-            <string>53</string>
+            <string>54</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>
@@ -674,7 +695,7 @@ jobs:
       - name: Upload TCIProbe IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Destinia-iOS-B53
+          name: Destinia-iOS-B54
           path: /tmp/TCIProbe-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
