@@ -2,6 +2,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import "DestiniaDiagnosticHUD.h"
 #import "DestiniaCloudTelemetry.h"
+#import "DestiniaBridge.h"
 #import "DestiniaBuildInfo.h"
 #import "DestiniaControllerBridge.h"
 #include "DestiniaSound.h"
@@ -32,6 +33,8 @@ extern "C" void destinia_game_profile_next(void);
 extern "C" uint32_t destinia_game_single_mode_blocked(void);
 extern "C" int destinia_game_region_perf_snapshot(
     double *msOut, uint64_t *callsOut, int capacity);
+extern "C" int destinia_game_set_region_perf(int enabled);
+extern "C" int destinia_game_region_perf_enabled(void);
 extern "C" int destinia_game_stall_symbol_map(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_status(char *out,size_t capacity);
 extern "C" int destinia_game_safe_save_event(char *out,size_t capacity);
@@ -379,6 +382,18 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     NSString *_lastCrashSummary;
     destinia::PreviousSession _prevSession;
     BOOL _hasPrevSession;
+    // Build 51: ponte de diagnostico (PC/Tailscale). Ultimos numeros da
+    // amostra em atomicos p/ a ordem "status" responder sem tocar na
+    // fila do jogo.
+    DestiniaBridge *_bridge;
+    std::atomic<double> _bridgeLastFps;
+    std::atomic<double> _bridgeLastArmMs;
+    std::atomic<double> _bridgeLastPrepMs;
+    std::atomic<uint32_t> _bridgeLastFrame;
+    std::atomic<uint64_t> _bridgeFrameHash;
+    std::atomic<uint32_t> _bridgeProfileEvery;
+    std::atomic<double> _bridgeRegionMs[7];
+    std::atomic<uint64_t> _bridgeRegionCalls[7];
 }
 
 - (void)showStatus:(NSString *)status {
@@ -456,6 +471,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             stall.lastGuestFunctionEntryPc,
             static_cast<long>(NSProcessInfo.processInfo.thermalState)];
         owner->_diagnosticLog.add([entry UTF8String]);
+        [owner->_bridge logLine:entry];
         [owner->_cloudTelemetry enqueue:@{
             @"kind": @"stall", @"frame": @(stall.frame), @"active_ms": @(stall.elapsedMs),
             @"phase": @(static_cast<unsigned>(stall.phase)),
@@ -511,6 +527,14 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         return;
     }
 
+    // Build 51: perfil detalhado periodico sob ordem da ponte
+    // (0 = desligado; contamina o quadro perfilado, como o botao PERFIL).
+    {
+        const uint32_t every=_bridgeProfileEvery.load(
+            std::memory_order_relaxed);
+        if (every>0 && ((_frameIndex+1)%every)==0)
+            destinia_game_profile_next();
+    }
     const auto tickStart=std::chrono::steady_clock::now();
     const double timerLateMs=_hasTimerDeadline
         ? std::max(0.0,std::chrono::duration<double,std::milli>(
@@ -564,6 +588,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         _lastProfile=top;
         NSString *profileEntry=[NSString stringWithFormat:@"PROFILE frame=%u (instrumentado, pode reduzir FPS)\n%@",_frameIndex,top];
         _diagnosticLog.add([profileEntry UTF8String]);
+        [_bridge logLine:profileEntry];
         NSLog(@"Destinia gameplay profile: %@",top);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_showMetrics.store(true);
@@ -614,6 +639,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             sample.frame,armMs,preparationMs,frameGapMs,timerLateMs,
             sample.lastGuestEntryPc,static_cast<unsigned>(sample.profiled)];
         _diagnosticLog.add([slowFrame UTF8String]);
+        [_bridge logLine:slowFrame];
         [_cloudTelemetry enqueue:@{
             @"kind": @"slow_frame", @"frame": @(sample.frame),
             @"measured_arm_ms": @(armMs), @"measured_prep_ms": @(preparationMs),
@@ -672,6 +698,28 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             regionMs[5],(unsigned long long)regionCalls[5],
             regionMs[6],(unsigned long long)regionCalls[6]];
         _diagnosticLog.add([regionEntry UTF8String]);
+        // Build 51: ultimos numeros p/ a ponte + log ao vivo em lote.
+        _bridgeLastFps.store(fps,std::memory_order_relaxed);
+        _bridgeLastArmMs.store(avgArm,std::memory_order_relaxed);
+        _bridgeLastPrepMs.store(avgPrep,std::memory_order_relaxed);
+        _bridgeLastFrame.store(_frameIndex,std::memory_order_relaxed);
+        for (int i=0;i<7;++i) {
+            _bridgeRegionMs[i].store(regionMs[i],
+                std::memory_order_relaxed);
+            _bridgeRegionCalls[i].store(regionCalls[i],
+                std::memory_order_relaxed);
+        }
+        {
+            // Hash do framebuffer (1x por amostra, fora do quadro):
+            // confere paridade visual A/B sem mandar imagem.
+            uint64_t hash=1469598103934665603ULL;
+            for (uint8_t byte : _reusablePixels) {
+                hash^=byte; hash*=1099511628211ULL;
+            }
+            _bridgeFrameHash.store(hash,std::memory_order_relaxed);
+        }
+        [_bridge logLine:entry];
+        [_bridge logLine:regionEntry];
         [_cloudTelemetry enqueue:@{@"kind":@"sample",@"frame":@(_frameIndex),@"fps":@(fps),@"ui_fps":@(uiFPS),@"identical_frames":@(identical),@"arm_avg_ms":@(avgArm),@"arm_peak_ms":@(_peakArmMs),@"prep_ms":@(avgPrep),@"frame_avg_ms":@(avgFrame),@"frame_peak_ms":@(peakFrame),@"timer_late_peak_ms":@(_peakTimerLateMs),@"guest_delay_ms":@(nextMs),@"slow_total":@(slowFrames),@"thermal":@(NSProcessInfo.processInfo.thermalState),@"ram_mib":@(DestiniaResidentMemoryMiB()),@"ui_drops":@(_presentationDrops.load(std::memory_order_relaxed)),@"ui_delay_ms":@(_lastUiQueueDelayUs.load(std::memory_order_relaxed)/1000.0),@"profiled":@(_profiledFrames>0),
             @"profiled_frames":@(_profiledFrames),
             @"measured_frames":@(_measureFrames),
@@ -969,6 +1017,127 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     [self presentNativeScreen:screen from:from];
 }
 
+
+// Build 51: ordens da ponte (lista branca em DestiniaBridge). Roda na
+// fila da ponte: so atomicos, log com mutex e despachos; nada aqui toca
+// save, gameplay ou a fila do quadro. Peca nativa e update 4/5 sao
+// compile-time (flags do workflow): ligar/desligar exige build novo, e
+// a ordem set_native diz isso em vez de fingir.
+- (NSDictionary *)handleBridgeAction:(NSString *)action
+                              params:(NSDictionary *)params {
+    if ([action isEqualToString:@"help"]) {
+        return @{@"ok": @YES, @"actions": @[
+            @"ping", @"status", @"help", @"mark {label}",
+            @"profile_next", @"set_profile_every {frames:0=off}",
+            @"set_region_perf {enabled}", @"set_live_log {enabled}",
+            @"log_tail {lines}", @"frame_hash",
+            @"set_native {piece,enabled} (compile-time: exige build)"]};
+    }
+    if ([action isEqualToString:@"ping"] ||
+        [action isEqualToString:@"status"]) {
+        static NSString *const names[7]={
+            @"proc_new_action",@"proc_skill",@"move_monster",
+            @"proc_monster",@"map_check",@"m_paint",@"draw_buff"};
+        NSMutableDictionary *regions=[NSMutableDictionary dictionary];
+        for (int i=0;i<7;++i) {
+            regions[names[i]]=@{
+                @"ms": @(_bridgeRegionMs[i].load(
+                    std::memory_order_relaxed)),
+                @"calls": @(_bridgeRegionCalls[i].load(
+                    std::memory_order_relaxed))};
+        }
+        return @{@"ok": @YES,
+            @"build": @(DestiniaBuildNumber()),
+            @"version": DestiniaBundleVersion(),
+            @"ready": @(_ready),
+            @"frame": @(_bridgeLastFrame.load(
+                std::memory_order_relaxed)),
+            @"fps": @(_bridgeLastFps.load(std::memory_order_relaxed)),
+            @"arm_avg_ms": @(_bridgeLastArmMs.load(
+                std::memory_order_relaxed)),
+            @"prep_ms": @(_bridgeLastPrepMs.load(
+                std::memory_order_relaxed)),
+            @"thermal": @(NSProcessInfo.processInfo.thermalState),
+            @"low_power": @(NSProcessInfo.processInfo.lowPowerModeEnabled),
+            @"uptime_s": @(NSProcessInfo.processInfo.systemUptime),
+            @"region_perf": @(destinia_game_region_perf_enabled()!=0),
+            @"profile_every": @(_bridgeProfileEvery.load(
+                std::memory_order_relaxed)),
+            @"live_log": @(_bridge.liveLogEnabled),
+            @"regions_last_sample": regions};
+    }
+    if ([action isEqualToString:@"mark"]) {
+        NSString *label=[params[@"label"] isKindOfClass:[NSString class]]
+            ? params[@"label"] : @"";
+        if (label.length>120) label=[label substringToIndex:120];
+        NSString *entry=[NSString stringWithFormat:
+            @"MARK frame=%u label=%@",
+            _bridgeLastFrame.load(std::memory_order_relaxed),label];
+        _diagnosticLog.add([entry UTF8String]);
+        [_bridge logLine:entry];
+        return @{@"ok": @YES, @"mark": entry};
+    }
+    if ([action isEqualToString:@"profile_next"]) {
+        dispatch_async(_gameQueue, ^{
+            if (self->_ready) destinia_game_profile_next();
+        });
+        return @{@"ok": @YES,
+            @"message": @"perfil de 1 quadro enfileirado; resultado no log (PROFILE)"};
+    }
+    if ([action isEqualToString:@"set_profile_every"]) {
+        long frames=[params[@"frames"] longValue];
+        if (frames!=0 && frames<16) frames=16;
+        if (frames>100000) frames=100000;
+        _bridgeProfileEvery.store(static_cast<uint32_t>(frames),
+            std::memory_order_relaxed);
+        return @{@"ok": @YES, @"profile_every": @(frames),
+            @"message": frames
+                ? @"quadro perfilado contamina a medicao daquele quadro"
+                : @"perfil periodico desligado"};
+    }
+    if ([action isEqualToString:@"set_region_perf"]) {
+        BOOL enabled=[params[@"enabled"] boolValue];
+        int applied=destinia_game_set_region_perf(enabled?1:0);
+        return @{@"ok": @(applied!=0), @"region_perf": @(enabled),
+            @"message": enabled
+                ? @"medicao por regiao ligada"
+                : @"medicao por regiao desligada: ms_*/calls_* da telemetria vao a zero enquanto desligada (A/B do custo da medicao)"};
+    }
+    if ([action isEqualToString:@"set_live_log"]) {
+        BOOL enabled=[params[@"enabled"] boolValue];
+        [_bridge setLiveLogEnabled:enabled];
+        return @{@"ok": @YES, @"live_log": @(enabled)};
+    }
+    if ([action isEqualToString:@"log_tail"]) {
+        long lines=[params[@"lines"] longValue];
+        if (lines<=0) lines=30;
+        if (lines>50) lines=50;
+        NSString *text=[NSString stringWithUTF8String:
+            _diagnosticLog.text().c_str()];
+        NSArray<NSString *> *all=
+            [text componentsSeparatedByString:@"\n"];
+        NSUInteger start=all.count>(NSUInteger)lines
+            ? all.count-(NSUInteger)lines : 0;
+        return @{@"ok": @YES, @"lines":
+            [all subarrayWithRange:
+                NSMakeRange(start,all.count-start)]};
+    }
+    if ([action isEqualToString:@"frame_hash"]) {
+        return @{@"ok": @YES,
+            @"frame": @(_bridgeLastFrame.load(
+                std::memory_order_relaxed)),
+            @"fnv1a64": [NSString stringWithFormat:@"%016llx",
+                (unsigned long long)_bridgeFrameHash.load(
+                    std::memory_order_relaxed)],
+            @"width": @(kWidth), @"height": @(kHeight)};
+    }
+    if ([action isEqualToString:@"set_native"]) {
+        return @{@"ok": @NO,
+            @"message": @"peca nativa/update e compile-time neste codigo (flags do workflow); ligar ou desligar exige build novo. Ligadas na build 51: gfx, heap, alpha, dodge, simpleclip, pxlmultiply, screen, single_mode, combat_u3, u4_leaf(animacao). Desligadas: combat_fase6, u4_completo (defeito morte de monstro), u5_mapa (nem compilado). A/B sem build: set_region_perf, set_profile_every, set_live_log, mark+status na mesma cena."};
+    }
+    return @{@"ok": @NO, @"message": @"acao desconhecida"};
+}
+
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)options {
     _paused.store(false);
@@ -1003,6 +1172,16 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _lastPerfSummary=nil;
     _presentationDrops.store(0);
     _presentedFrames.store(0,std::memory_order_relaxed);
+    _bridgeLastFps.store(0,std::memory_order_relaxed);
+    _bridgeLastArmMs.store(0,std::memory_order_relaxed);
+    _bridgeLastPrepMs.store(0,std::memory_order_relaxed);
+    _bridgeLastFrame.store(0,std::memory_order_relaxed);
+    _bridgeFrameHash.store(0,std::memory_order_relaxed);
+    _bridgeProfileEvery.store(0,std::memory_order_relaxed);
+    for (int i=0;i<7;++i) {
+        _bridgeRegionMs[i].store(0,std::memory_order_relaxed);
+        _bridgeRegionCalls[i].store(0,std::memory_order_relaxed);
+    }
     _lastPresentedCount=0;
     _identicalFrames=0;
     _lastUiQueueDelayUs.store(0);
@@ -1098,6 +1277,19 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         });
     };
 
+    // Build 51: ponte de diagnostico p/ o PC (Tailscale). Fora do
+    // caminho do quadro; sem PC, o jogo roda normal e nada aparece.
+    _bridge=[[DestiniaBridge alloc] init];
+    [_bridge startWithHandler:^NSDictionary *(NSString *action,
+                                               NSDictionary *params) {
+        AppDelegate *owner=weakSelf;
+        if (!owner)
+            return @{@"ok": @NO, @"message": @"app encerrando"};
+        return [owner handleBridgeAction:action params:params];
+    }];
+    [_bridge logLine:[NSString stringWithFormat:
+        @"BRIDGE start build=%ld version=%@",
+        (long)DestiniaBuildNumber(),DestiniaBundleVersion()]];
     [self startFreezeMonitor];
     _controller.touchCallback = sendTouchAction;
     DestiniaGameControllerBridge::instance().setup(sendTouchAction);

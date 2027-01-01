@@ -156,6 +156,8 @@ void ArmImportRuntime::onRegionEntry(
     const auto it=runtime->regionByPc_.find(pc);
     if (it==runtime->regionByPc_.end()) return;
     g_lastGuestFunctionEntryPc.store(pc,std::memory_order_relaxed);
+    if (!runtime->regionPerfEnabled_.load(std::memory_order_relaxed))
+        return;
     if (!runtime->regionPerf_.wantsClock(it->second)) {
         runtime->regionPerf_.onEntryNoClock(it->second);
         return;
@@ -164,6 +166,15 @@ void ArmImportRuntime::onRegionEntry(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     runtime->regionPerf_.onEntry(it->second,nowNs);
+}
+void ArmImportRuntime::setRegionPerfEnabled(bool enabled) {
+    regionPerfEnabled_.store(enabled,std::memory_order_relaxed);
+    if (!enabled) {
+        // Zera a janela parcial p/ nao misturar medido com nao medido.
+        std::array<uint64_t,destinia_region_perf::kRegionCount> calls{};
+        std::array<double,destinia_region_perf::kRegionCount> ms{};
+        regionPerf_.takeSnapshot(calls,ms);
+    }
 }
 bool ArmImportRuntime::enableRegionPerf(
     const std::vector<std::pair<uint32_t,std::size_t>> &entries,

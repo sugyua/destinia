@@ -73,6 +73,13 @@ public:
         std::array<double, destinia_region_perf::kRegionCount> &ms) {
         regionPerf_.takeSnapshot(calls, ms);
     }
+    // Build 51 (ponte): liga/desliga a atribuicao por regiao em runtime
+    // p/ A/B do custo da propria medicao. Hook de entrada continua (so
+    // o relogio/contador param); checkpoint de travamento nao muda.
+    void setRegionPerfEnabled(bool enabled);
+    bool regionPerfEnabled() const {
+        return regionPerfEnabled_.load(std::memory_order_relaxed);
+    }
     bool selfTest(std::string &error);
     bool selfTestJniBufferReuse(std::string &error);
     bool runOriginalExport(uint32_t address, uint32_t &result,
@@ -161,6 +168,7 @@ private:
     std::vector<uc_hook> regionEntryHooks_;
     std::map<uint32_t, std::size_t> regionByPc_;
     destinia_region_perf::RegionPerf regionPerf_;
+    std::atomic<bool> regionPerfEnabled_{true};
     uc_hook fastFillHook_ = 0;
     uc_hook fastSpriteHook_ = 0;
     uc_hook fastDodgeHook_ = 0;

@@ -4,6 +4,20 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 51 (0.5.7.51) — 01/01/2027
+
+- Ponte de diagnostico iPhone -> PC via Tailscale (mesmo desenho do
+  Umbra Haylou, porta 8792): log ao vivo em lotes (amostra + regioes a
+  cada ~2 s, quadro lento, travamento, perfil) e ordens em lista branca
+  buscadas a cada ~3 s fora do caminho do quadro (ping/status, mark,
+  profile_next, set_profile_every, set_region_perf, set_live_log,
+  log_tail, frame_hash, set_native). Id executado nao repete; PC fora
+  do ar = jogo normal, sem erro na tela. Nenhuma ordem toca save ou
+  gameplay; peca nativa/update 4/5 seguem compile-time (set_native
+  explica). Sem mudar gameplay; meta continua 16 FPS / 62,5 ms.
+- Interruptor em runtime da medicao por regiao (set_region_perf) p/
+  A/B do custo da propria medicao da build 50.
+
 ## Build 50 (0.5.7.50) — 12/12/2026
 
 - Servidor de telemetria (`ios/telemetry/Sheets.gs`) corrigido para a

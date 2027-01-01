@@ -982,6 +982,16 @@ extern "C" uint32_t destinia_game_single_mode_blocked(void) {
 // Build 50: janela de medicao por regiao desde a ultima leitura (zera).
 // msOut/callsOut na ordem de destinia_region_perf::Region. Chamado na
 // fila do jogo, junto da amostra de telemetria (~2 s).
+// Build 51 (ponte): interruptor da medicao por regiao em runtime.
+extern "C" int destinia_game_set_region_perf(int enabled) {
+    if (!activeGame || !activeGame->runtime) return 0;
+    activeGame->runtime->setRegionPerfEnabled(enabled!=0);
+    return 1;
+}
+extern "C" int destinia_game_region_perf_enabled(void) {
+    if (!activeGame || !activeGame->runtime) return 0;
+    return activeGame->runtime->regionPerfEnabled() ? 1 : 0;
+}
 extern "C" int destinia_game_region_perf_snapshot(
     double *msOut, uint64_t *callsOut, int capacity) {
     if (!activeGame || !activeGame->runtime || !msOut || !callsOut ||
