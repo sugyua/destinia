@@ -59,10 +59,20 @@ jobs:
         run: |
           set -eux
           clang++ -std=c++17 -O2 \
+            -DDESTINIA_NATIVE_SOUND=0 \
+            -DDESTINIA_NATIVE_SAFE_SAVE=0 \
+            -DDESTINIA_BUILD45_LEAF=1 \
+            -DDESTINIA_NATIVE_COMBAT_U3=1 \
             -I/tmp/unicorn-tci/unicorn-engine-sys-tci/include \
             ios/TCIProbe/probe_host_test.cpp \
             ios/TCIProbe/elf_probe.cpp \
             ios/TCIProbe/arm_import_runtime.cpp \
+            ios/TCIProbe/destinia_combat.cpp \
+            ios/TCIProbe/destinia_combat_hook.cpp \
+            ios/TCIProbe/destinia_monsters.cpp \
+            ios/TCIProbe/destinia_monsters_hook.cpp \
+            ios/TCIProbe/destinia_combat_u3.cpp \
+            ios/TCIProbe/destinia_combat_hook_u3.cpp \
             /tmp/unicorn-tci-macos-build/libunicorn-static.a \
             /tmp/unicorn-tci-macos-build/libarm-softmmu.a \
             /tmp/unicorn-tci-macos-build/libunicorn-common.a \
