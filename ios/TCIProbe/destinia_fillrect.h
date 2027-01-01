@@ -20,7 +20,8 @@
 //     2*(uint16)w + 2*(int16)(fbW-(uint16)w) bytes.
 // Este cabecalho e a parte pura (clip + preenchimento num buffer
 // RGB565); o hook no runtime resolve contexto/framebuffer e cai
-// para o corpo emulado fora dos casos cobertos.
+// para o corpo emulado fora dos casos cobertos. Prova no CI:
+// teste diferencial + 50 quadros com hash identico ao original.
 #include <cstdint>
 #include <cstring>
 

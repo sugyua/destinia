@@ -16,7 +16,9 @@
   volta pelo LR; fora dos casos cobertos, o corpo emulado roda como
   antes. Ponte, save e gameplay intactos; meta 16 FPS / 62,5 ms.
 - Prova: teste diferencial da logica (clip/solido/alpha/rascunho do
-  ALPHA16) e 50 quadros com hash identico ao original no CI.
+  ALPHA16) e 50 quadros com hash identico ao original no CI
+  (validate verde em 01/01/2027; job do IPA cancelado na fila do
+  runner e redisparado por este registro).
 
 ## Build 51 (0.5.7.51) — 01/01/2027
 
