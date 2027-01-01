@@ -4,6 +4,26 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 53 (0.5.7.53) — 01/01/2027
+
+- Grp_drawClipWImageP inteiro em nativo (todos os drawOp 0-22 e o
+  normal, incl. _Grp_drawAura16): a ponte da build 52 mediu na
+  gameplay 8,7-9,5 FPS com ~104-114 ms/quadro e o perfil apontou
+  Grp_drawClipWImageP como funcao mais quente (872.440
+  instrucoes/quadro, mais 137.408 do aura), mesmo com a coluna do
+  modo normal ja nativa — o custo era setup, clipping, laco de
+  colunas e os modos inline/callees emulados. Agora um hook na
+  entrada executa a funcao inteira em C++ (flip/transposicao, clip
+  identico ao original com write-back de sx/sy/sw/sh na pilha,
+  formulas e scratch iguais) e volta pelo LR; fora dos casos
+  cobertos (sobreposicao, leitura fora da imagem, handle>4) o
+  corpo emulado roda como antes. Selecao de personagens segue
+  15,8 FPS (fillRect da 52); ponte, save e gameplay intactos;
+  meta 16 FPS / 62,5 ms.
+- Prova: teste diferencial da logica (todos os ops/flips, clip nos
+  quatro lados, aura, scratch) e quadros com hash identico ao
+  original no CI (50 no validate, 360 no ARM32 tests).
+
 ## Build 52 (0.5.7.52) — 01/01/2027
 
 - Grp_fillRect inteiro em nativo: a ponte da build 51 mediu na tela

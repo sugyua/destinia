@@ -5,6 +5,7 @@ on:
     branches:
       - ios/unicorn-poc
       - muse/destinia/build-52-fillrect
+      - muse/destinia/build-53-drawclip
     paths:
       - "ios/TCIProbe/**"
       - "ios/tools/**"
@@ -85,6 +86,12 @@ jobs:
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_fillrect_test.cpp -o /tmp/destinia-fillrect-test
           /tmp/destinia-fillrect-test
 
+      - name: DrawClip logic differential test
+        run: |
+          set -eux
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_drawclip_test.cpp -o /tmp/destinia-drawclip-test
+          /tmp/destinia-drawclip-test
+
       - name: Compare native RGB565 fill against original ARM32 renderer
         run: |
           set -eux
@@ -164,6 +171,20 @@ jobs:
           cmp /tmp/destinia-hashes-base.txt /tmp/destinia-hashes-alpha.txt
           echo "Native alpha: 360/360 frames byte-identical"
           grep 'ARM32_DIRECT_HEAP' /tmp/destinia-frames-direct.log
+          DESTINIA_HASH_FRAMES=1 DESTINIA_DIRECT_HEAP=1 \
+            DESTINIA_FAST_FILL=1 DESTINIA_FAST_SPRITE=1 \
+            DESTINIA_FAST_ALPHA=1 DESTINIA_FAST_DRAWCLIP=1 \
+            DESTINIA_PROBE_FRAMES=360 \
+            /tmp/destinia_arm32_tests game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/destinia-frames-drawclip.log
+          cmp /tmp/destinia-endurance-baseline.ppm /tmp/destinia-frame.ppm
+          grep '^ARM32_FRAME_HASH' /tmp/destinia-frames-drawclip.log \
+            > /tmp/destinia-hashes-drawclip.txt
+          test "$(wc -l < /tmp/destinia-hashes-drawclip.txt)" -eq 360
+          cmp /tmp/destinia-hashes-base.txt /tmp/destinia-hashes-drawclip.txt
+          grep 'ARM32_NATIVE_DRAWCLIP' /tmp/destinia-frames-drawclip.log
+          grep -Eq 'ARM32_NATIVE_DRAWCLIP calls=[1-9]' /tmp/destinia-frames-drawclip.log
+          echo "Native drawClip: 360/360 frames byte-identical"
 
       - name: Upload original game framebuffer
         if: success()

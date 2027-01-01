@@ -212,11 +212,14 @@ static int destinia_probe_impl(
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
+            const bool nativeDrawClipEnabled=true;
 #else
             const bool nativeFillEnabled=
                 std::getenv("DESTINIA_FAST_FILL")!=nullptr;
             const bool nativeSpriteEnabled=
                 std::getenv("DESTINIA_FAST_SPRITE")!=nullptr;
+            const bool nativeDrawClipEnabled=
+                std::getenv("DESTINIA_FAST_DRAWCLIP")!=nullptr;
 #endif
             if (nativeFillEnabled &&
                 !runtime->enableNativeFillRect(
@@ -229,6 +232,12 @@ static int destinia_probe_impl(
                     static_cast<uint32_t>(base),runtimeError)) {
                 throw std::runtime_error(
                     "Falha no native sprite RGB565: "+runtimeError);
+            }
+            if (nativeDrawClipEnabled &&
+                !runtime->enableNativeDrawClip(
+                    static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error(
+                    "Falha no Grp_drawClipWImageP nativo: "+runtimeError);
             }
 #if defined(DESTINIA_NATIVE_ALPHA)
             // Native alpha is enabled only for iOS builds after the original
@@ -712,6 +721,14 @@ static int destinia_probe_impl(
                         runtime->nativeFillRectCalls()),
                     static_cast<unsigned long long>(
                         runtime->nativeFillRectFallbacks()));
+            }
+            if (nativeDrawClipEnabled) {
+                std::fprintf(stderr,
+                    "ARM32_NATIVE_DRAWCLIP calls=%llu fallbacks=%llu\n",
+                    static_cast<unsigned long long>(
+                        runtime->nativeDrawClipCalls()),
+                    static_cast<unsigned long long>(
+                        runtime->nativeDrawClipFallbacks()));
             }
             if (std::getenv("DESTINIA_DIRECT_HEAP")) {
                 const auto counts=runtime->directAccessCounts();

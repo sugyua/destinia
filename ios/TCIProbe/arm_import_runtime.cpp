@@ -1,6 +1,7 @@
 #include "arm_import_runtime.h"
 #include "DestiniaSound.h"
 #include "destinia_fillrect.h"
+#include "destinia_drawclip.h"
 #include "destinia_screenfx.h"
 #include "destinia_single_mode.h"
 #include "stall_watchdog.h"
@@ -87,6 +88,7 @@ ArmImportRuntime::~ArmImportRuntime() {
     for (uc_hook hook:regionEntryHooks_) uc_hook_del(uc_,hook);
     if (fastFillHook_) uc_hook_del(uc_, fastFillHook_);
     if (fastFillRectHook_) uc_hook_del(uc_, fastFillRectHook_);
+    if (fastDrawClipHook_) uc_hook_del(uc_, fastDrawClipHook_);
     if (fastSpriteHook_) uc_hook_del(uc_, fastSpriteHook_);
     if (fastDodgeHook_) uc_hook_del(uc_, fastDodgeHook_);
     if (fastSimpleClipHook_) uc_hook_del(uc_, fastSimpleClipHook_);
@@ -412,6 +414,338 @@ void ArmImportRuntime::onFastFillRect(
                        &scratch.mixed,sizeof(scratch.mixed));
     }
     done();
+}
+
+// Build 53: Grp_drawClipWImageP (+0xbb90) inteiro em nativo. Antes
+// so a coluna do modo normal (+0xbd96) era substituida; a medicao
+// ao vivo na gameplay da build 52 (872.440 instrucoes/quadro na
+// funcao + 137.408 no _Grp_drawAura16, 8,7-9,5 FPS) mostrou o
+// custo no setup/clipping/lacos e nos modos inline/callees.
+//
+// Mesmo desenho da build 52: hook na entrada sem remendar, casos
+// cobertos executam em C++ e voltam pelo LR (com o write-back de
+// sx/sy/sw/sh na pilha que o clip original faz); fora deles nao
+// toca em nada e o corpo emulado roda com os hooks internos atuais
+// (coluna normal, Dodge, ALPHA16, PxlMultiply, Screen/AlpScreen).
+// Semantica/formulas em destinia_drawclip.h, transcritas da
+// desmontagem de todos os drawOp (0-22 e normal).
+bool ArmImportRuntime::enableNativeDrawClip(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry=imageBase+0x0000bb90u;
+    uint16_t op0=0,op1=0;
+    uint32_t literal=0,gotOffset=0;
+    if (!readBytes(entry,&op0,sizeof(op0)) ||
+        !readBytes(entry+2,&op1,sizeof(op1)) ||
+        !readBytes(imageBase+0xbe94u,&literal,sizeof(literal)) ||
+        !readBytes(imageBase+0xbe98u,&gotOffset,sizeof(gotOffset)) ||
+        op0!=0xb5f0u || op1!=0x465fu ||
+        literal!=0x00038520u || gotOffset!=0x164u) {
+        error="Grp_drawClipWImageP: assinatura Thumb inesperada";
+        return false;
+    }
+    // pc em +0xbba4 vale +0xbba8; +0xbba8+0x38520 = GOT em +0x440c8.
+    const uint32_t got=imageBase+0x440c8u;
+    auto readSlot=[&](uint32_t offset,uint32_t &out,const char *what) {
+        if (!readBytes(got+offset,&out,sizeof(out)) || !out) {
+            error=std::string("Grp_drawClipWImageP: ponteiro invalido (")+
+                  what+")";
+            return false;
+        }
+        return true;
+    };
+    if (!readSlot(0x164u,drawClipGrpCtxPtr_,"Grp") ||
+        !readSlot(0x258u,drawClipFbTablePtr_,"tabela de framebuffers") ||
+        !readSlot(0x24cu,drawClipScreenWidthPtr_,"largura da tela") ||
+        !readSlot(0x2e0u,drawClipScreenHeightPtr_,"altura da tela") ||
+        !readSlot(0x0ccu,drawClipDptrTablePtr_,"tabela DPTR") ||
+        !readSlot(0x07cu,drawClipMaskPtrs_[0],"mascara R") ||
+        !readSlot(0x214u,drawClipMaskPtrs_[1],"mascara B") ||
+        !readSlot(0x2c8u,drawClipMaskPtrs_[2],"mascara G") ||
+        !readSlot(0x2bcu,drawClipAlphaWords_[0],"ALPHA16 a") ||
+        !readSlot(0x20cu,drawClipAlphaWords_[1],"ALPHA16 b") ||
+        !readSlot(0x264u,drawClipAlphaWords_[2],"ALPHA16 mixed"))
+        return false;
+    const uc_err e=uc_hook_add(
+        uc_,&fastDrawClipHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastDrawClip),this,entry,entry);
+    if (e!=UC_ERR_OK) {
+        error=std::string("Grp_drawClipWImageP hook: ")+uc_strerror(e);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastDrawClip(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handleRaw=0,xRaw=0,yRaw=0,img=0,sp=0,lr=0;
+    uint32_t stackArgs[6]={};
+    if (!rt->readReg(UC_ARM_REG_R0,handleRaw) ||
+        !rt->readReg(UC_ARM_REG_R1,xRaw) ||
+        !rt->readReg(UC_ARM_REG_R2,yRaw) ||
+        !rt->readReg(UC_ARM_REG_R3,img) ||
+        !rt->readReg(UC_ARM_REG_SP,sp) ||
+        !rt->readReg(UC_ARM_REG_LR,lr) ||
+        !rt->readBytes(sp,stackArgs,sizeof(stackArgs))) {
+        ++rt->nativeDrawClipFallbacks_;
+        return; // corpo original decide (e falha igual, se for o caso)
+    }
+    const int32_t handle=static_cast<int32_t>(handleRaw);
+    const int32_t x=static_cast<int32_t>(xRaw);
+    const int32_t y=static_cast<int32_t>(yRaw);
+    const int32_t sx=static_cast<int32_t>(stackArgs[0]);
+    const int32_t sy=static_cast<int32_t>(stackArgs[1]);
+    const int32_t sw=static_cast<int32_t>(stackArgs[2]);
+    const int32_t sh=static_cast<int32_t>(stackArgs[3]);
+    const int32_t flip=static_cast<int32_t>(stackArgs[4]);
+    const int32_t palIndex=static_cast<int32_t>(stackArgs[5]);
+    auto fallback=[&]() { ++rt->nativeDrawClipFallbacks_; };
+    // Retorno pelo LR, com o write-back do clip quando ele rodou.
+    auto done=[&](const destinia_drawclip::Plan *clipped) {
+        if (clipped) {
+            const uint32_t out[4]={
+                static_cast<uint32_t>(clipped->sx),
+                static_cast<uint32_t>(clipped->sy),
+                static_cast<uint32_t>(clipped->sw),
+                static_cast<uint32_t>(clipped->sh)};
+            rt->writeBytes(sp,out,sizeof(out));
+        }
+        ++rt->nativeDrawClipCalls_;
+        rt->writeReg(UC_ARM_REG_PC,lr);
+    };
+    uint32_t screenHandle=0;
+    if (!rt->readBytes(rt->drawClipGrpCtxPtr_,&screenHandle,4)) {
+        fallback();
+        return;
+    }
+    // Tela: o original retorna antes de qualquer chamada/mutacao.
+    if (handleRaw==screenHandle) { done(nullptr); return; }
+    if (!img || handle<0 || handle>4) { fallback(); return; }
+    // Dimensoes/ponteiro iguais aos MC_GRP_GET_FRAME_BUFFER_*.
+    int32_t fbW=0,fbH=0;
+    uint32_t fbPtr=0;
+    {
+        uint32_t entry=0,w=0,h=0;
+        if (!rt->readBytes(rt->drawClipFbTablePtr_+
+                           static_cast<uint32_t>(handle)*4u,&entry,4)) {
+            fallback();
+            return;
+        }
+        if (handle==0) {
+            if (!rt->readBytes(rt->drawClipScreenWidthPtr_,&w,4) ||
+                !rt->readBytes(rt->drawClipScreenHeightPtr_,&h,4)) {
+                fallback();
+                return;
+            }
+        } else if (entry) {
+            if (!rt->readBytes(entry,&w,4) ||
+                !rt->readBytes(entry+4u,&h,4)) {
+                fallback();
+                return;
+            }
+        }
+        if (entry && !rt->readBytes(entry+8u,&fbPtr,4)) {
+            fallback();
+            return;
+        }
+        fbW=static_cast<int32_t>(w);
+        fbH=static_cast<int32_t>(h);
+    }
+    if (fbW<=0 || fbH<=0 || fbW>2048 || fbH>2048) {
+        fallback();
+        return;
+    }
+    uint32_t imgId=0,desc=0;
+    uint16_t imgW=0,imgH=0;
+    int16_t anchorX=0,anchorY=0;
+    if (!rt->readBytes(img,&imgId,4) ||
+        !rt->readBytes(img+4u,&desc,4) || !desc ||
+        !rt->readBytes(img+8u,&imgW,2) ||
+        !rt->readBytes(img+0xau,&imgH,2) ||
+        !rt->readBytes(img+0xcu,&anchorX,2) ||
+        !rt->readBytes(img+0xeu,&anchorY,2)) {
+        fallback();
+        return;
+    }
+    const destinia_drawclip::Plan p=destinia_drawclip::plan(
+        x,y,sx,sy,sw,sh,flip,anchorX,anchorY,fbW,fbH);
+    if (!p.draws()) { done(&p); return; }
+    auto getDptr=[&](uint32_t id,uint32_t &out) {
+        out=0;
+        if (id-1u>0x1387u) return true; // MC_GETDPTR devolve 0
+        return rt->readBytes(rt->drawClipDptrTablePtr_+(id-1u)*4u,
+                             &out,4);
+    };
+    uint32_t srcBase=0;
+    if (!getDptr(imgId,srcBase)) { fallback(); return; }
+    if (!srcBase) { done(&p); return; }
+    uint32_t bpp=0;
+    if (!rt->readBytes(rt->drawClipGrpCtxPtr_+0x48u,&bpp,4)) {
+        fallback();
+        return;
+    }
+    if (bpp!=0x10u) { done(&p); return; }
+    uint32_t descId=0;
+    uint16_t descEntries=0;
+    if (!rt->readBytes(desc,&descId,4) ||
+        !rt->readBytes(desc+6u,&descEntries,2)) {
+        fallback();
+        return;
+    }
+    uint32_t paletteBase=0;
+    if (!getDptr(descId,paletteBase)) { fallback(); return; }
+    const int64_t paletteAddr=static_cast<int64_t>(paletteBase)+
+        static_cast<int64_t>(palIndex)*descEntries*2;
+    // Fora destes casos o original leria fora da imagem/paleta ou
+    // desenharia em ponteiro nulo: fallback preserva exato.
+    if (!paletteBase || !fbPtr || palIndex<0 ||
+        paletteAddr<0 || paletteAddr>0xffffffffLL ||
+        p.sx<0 || p.sy<0 ||
+        static_cast<int64_t>(p.sx)+p.sw>imgW ||
+        static_cast<int64_t>(p.sy)+p.sh>imgH ||
+        p.sw>2048 || p.sh>2048) {
+        fallback();
+        return;
+    }
+    const uint32_t palette=static_cast<uint32_t>(paletteAddr);
+    destinia_drawclip::Context ctx;
+    uint32_t dodgeRaw=0,screenWRaw=0;
+    if (!rt->readBytes(rt->drawClipGrpCtxPtr_+0x50u,&ctx.key,4) ||
+        !rt->readBytes(rt->drawClipGrpCtxPtr_+0x64u,&ctx.drawOp,4) ||
+        !rt->readBytes(rt->drawClipGrpCtxPtr_+0x68u,&ctx.alpha,4) ||
+        !rt->readBytes(rt->drawClipGrpCtxPtr_+0x70u,&dodgeRaw,4) ||
+        !rt->readBytes(rt->drawClipGrpCtxPtr_+0x5cu,&screenWRaw,4) ||
+        !rt->readBytes(rt->drawClipMaskPtrs_[0],&ctx.maskR,4) ||
+        !rt->readBytes(rt->drawClipMaskPtrs_[1],&ctx.maskB,4) ||
+        !rt->readBytes(rt->drawClipMaskPtrs_[2],&ctx.maskG,4)) {
+        fallback();
+        return;
+    }
+    ctx.dodgeColor=static_cast<uint16_t>(dodgeRaw);
+    ctx.screenW=static_cast<uint16_t>(screenWRaw);
+    // Faixas acessadas (bytes no convidado): fonte recortada, paleta
+    // e a caixa do destino (incl. a fonte deslocada do aura).
+    const int64_t srcFirst=static_cast<int64_t>(srcBase)+
+        static_cast<int64_t>(p.sy)*imgW+p.sx;
+    const int64_t srcLast=srcFirst+
+        static_cast<int64_t>(p.sh-1)*imgW+p.sw;
+    const int64_t dstFirst=static_cast<int64_t>(fbPtr)+
+        2*(static_cast<int64_t>(p.rectY)*fbW+p.rectX);
+    const int64_t innerSpan=static_cast<int64_t>(p.b)*(p.sw-1);
+    const int64_t outerSpan=
+        (static_cast<int64_t>(p.b)*p.sw+p.c)*(p.sh-1);
+    int64_t dstMin=dstFirst+2*std::min<int64_t>(
+        0,std::min(innerSpan,std::min(outerSpan,innerSpan+outerSpan)));
+    int64_t dstMax=dstFirst+2*std::max<int64_t>(
+        0,std::max(innerSpan,std::max(outerSpan,innerSpan+outerSpan)))+2;
+    int64_t regionMin=dstMin,regionMax=dstMax;
+    if (ctx.drawOp==9) {
+        const int64_t off=2LL*destinia_drawclip::auraOffsetPixels(
+            p.b,p.c,ctx.screenW);
+        regionMin=std::min(regionMin,dstMin+off);
+        regionMax=std::max(regionMax,dstMax+off);
+    }
+    if (srcFirst<0 || srcLast>0xffffffffLL || dstMin<0 ||
+        regionMin<0 || regionMax>0xffffffffLL ||
+        regionMax-regionMin>16*1024*1024) {
+        fallback();
+        return;
+    }
+    // Sobreposicao destino x fonte/paleta/ctx/globais/pilha/structs:
+    // o original rele key/alpha/mascaras e le fonte/paleta durante a
+    // escrita; sem disjuncao, snapshot mudaria o resultado.
+    auto overlaps=[&](int64_t lo,int64_t hi) {
+        return dstMin<hi && lo<dstMax;
+    };
+    if (overlaps(srcFirst,srcLast) ||
+        overlaps(palette,static_cast<int64_t>(palette)+512) ||
+        overlaps(rt->drawClipGrpCtxPtr_,
+                 static_cast<int64_t>(rt->drawClipGrpCtxPtr_)+0x7c) ||
+        overlaps(sp,static_cast<int64_t>(sp)+0x18) ||
+        overlaps(img,static_cast<int64_t>(img)+0x10) ||
+        overlaps(desc,static_cast<int64_t>(desc)+8) ||
+        overlaps(rt->drawClipMaskPtrs_[0],
+                 static_cast<int64_t>(rt->drawClipMaskPtrs_[0])+4) ||
+        overlaps(rt->drawClipMaskPtrs_[1],
+                 static_cast<int64_t>(rt->drawClipMaskPtrs_[1])+4) ||
+        overlaps(rt->drawClipMaskPtrs_[2],
+                 static_cast<int64_t>(rt->drawClipMaskPtrs_[2])+4) ||
+        overlaps(rt->drawClipAlphaWords_[0],
+                 static_cast<int64_t>(rt->drawClipAlphaWords_[0])+4) ||
+        overlaps(rt->drawClipAlphaWords_[1],
+                 static_cast<int64_t>(rt->drawClipAlphaWords_[1])+4) ||
+        overlaps(rt->drawClipAlphaWords_[2],
+                 static_cast<int64_t>(rt->drawClipAlphaWords_[2])+4)) {
+        fallback();
+        return;
+    }
+    // Fonte recortada + paleta em buffers reutilizados.
+    rt->drawClipIndices_.resize(static_cast<size_t>(p.sw)*p.sh);
+    for (int32_t row=0;row<p.sh;++row) {
+        if (!rt->readBytes(
+                static_cast<uint32_t>(srcFirst+
+                    static_cast<int64_t>(row)*imgW),
+                rt->drawClipIndices_.data()+
+                    static_cast<size_t>(row)*p.sw,
+                static_cast<size_t>(p.sw))) {
+            fallback();
+            return;
+        }
+    }
+    std::array<uint16_t,256> colors{};
+    if (!rt->readBytes(palette,colors.data(),512u)) {
+        fallback();
+        return;
+    }
+    destinia_drawclip::Scratch scratch;
+    auto writeScratch=[&]() {
+        if (scratch.hasA)
+            rt->writeBytes(rt->drawClipAlphaWords_[0],
+                           &scratch.a,sizeof(scratch.a));
+        if (scratch.hasB)
+            rt->writeBytes(rt->drawClipAlphaWords_[1],
+                           &scratch.b,sizeof(scratch.b));
+        if (scratch.hasMixed)
+            rt->writeBytes(rt->drawClipAlphaWords_[2],
+                           &scratch.mixed,sizeof(scratch.mixed));
+    };
+    // Caminho direto no heap do convidado (o do iPhone): valida a
+    // regiao inteira antes de escrever o primeiro pixel; o aura le
+    // do proprio destino, em ordem, como o original.
+    if (rt->hasDirectHeap_ && regionMin>=kHeapBase &&
+        regionMax<=static_cast<int64_t>(kHeapBase)+kHeapSize) {
+        uint16_t *dst=reinterpret_cast<uint16_t *>(
+            rt->directHeap_.data()+(dstFirst-kHeapBase));
+        destinia_drawclip::draw(dst,rt->drawClipIndices_.data(),
+                                colors.data(),p,ctx,&scratch);
+        writeScratch();
+        done(&p);
+        return;
+    }
+    if (rt->hasDirectHeap_ && dstMin>=kHeapBase) {
+        fallback(); // destino no heap mas regiao fora dele
+        return;
+    }
+    // Fora do heap direto (teste no host): regiao inteira em buffer,
+    // desenha e devolve; fora dos pixels do sprite os bytes voltam
+    // iguais aos lidos (disjuncao ja garantida acima).
+    const size_t regionBytes=static_cast<size_t>(regionMax-regionMin);
+    rt->drawClipRegion_.resize(regionBytes/2);
+    if (!rt->readBytes(static_cast<uint32_t>(regionMin),
+                       rt->drawClipRegion_.data(),regionBytes)) {
+        fallback();
+        return;
+    }
+    uint16_t *dst=rt->drawClipRegion_.data()+(dstFirst-regionMin)/2;
+    destinia_drawclip::draw(dst,rt->drawClipIndices_.data(),
+                            colors.data(),p,ctx,&scratch);
+    if (!rt->writeBytes(static_cast<uint32_t>(regionMin),
+                        rt->drawClipRegion_.data(),regionBytes)) {
+        rt->fail("Grp_drawClipWImageP: escrita do destino falhou");
+        return;
+    }
+    writeScratch();
+    done(&p);
 }
 
 void ArmImportRuntime::onFastFillRow(

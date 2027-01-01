@@ -33,6 +33,8 @@ public:
     ~ArmImportRuntime();
     bool install(std::string &error);
     bool enableNativeFillRect(uint32_t imageBase, std::string &error);
+    // Build 53: Grp_drawClipWImageP inteiro (todos os drawOp) + aura.
+    bool enableNativeDrawClip(uint32_t imageBase, std::string &error);
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
     bool enableNativeSimpleClipRow(uint32_t imageBase, std::string &error);
@@ -105,6 +107,10 @@ public:
     uint64_t nativeFillRectFallbacks() const {
         return nativeFillRectFallbacks_;
     }
+    uint64_t nativeDrawClipCalls() const { return nativeDrawClipCalls_; }
+    uint64_t nativeDrawClipFallbacks() const {
+        return nativeDrawClipFallbacks_;
+    }
     uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
     uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
     uint64_t nativePxlMultiplyCalls() const { return nativePxlMultiplyCalls_; }
@@ -119,6 +125,7 @@ private:
     static void onRegionEntry(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastFillRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastFillRect(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastDrawClip(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSimpleClipRow(uc_engine *, uint64_t, uint32_t, void *);
@@ -188,6 +195,22 @@ private:
     uint64_t nativeFillRectCalls_ = 0;
     uint64_t nativeFillRectFallbacks_ = 0;
     std::vector<uint16_t> fillRectScratch_;
+    // Build 53: Grp_drawClipWImageP inteiro. Ponteiros da mesma GOT
+    // (+0x440c8): +0x164 Grp, +0x258 tabela FB, +0x24c/+0x2e0
+    // dimensoes do handle 0, +0xcc tabela DPTR, mascaras de canal
+    // (+0x7c/+0x214/+0x2c8) e scratch ALPHA16 (+0x2bc/+0x20c/+0x264).
+    uc_hook fastDrawClipHook_ = 0;
+    uint32_t drawClipGrpCtxPtr_ = 0;
+    uint32_t drawClipFbTablePtr_ = 0;
+    uint32_t drawClipScreenWidthPtr_ = 0;
+    uint32_t drawClipScreenHeightPtr_ = 0;
+    uint32_t drawClipDptrTablePtr_ = 0;
+    std::array<uint32_t,3> drawClipMaskPtrs_{};
+    std::array<uint32_t,3> drawClipAlphaWords_{};
+    uint64_t nativeDrawClipCalls_ = 0;
+    uint64_t nativeDrawClipFallbacks_ = 0;
+    std::vector<uint8_t> drawClipIndices_;
+    std::vector<uint16_t> drawClipRegion_;
     uc_hook fastSpriteHook_ = 0;
     uc_hook fastDodgeHook_ = 0;
     uc_hook fastSimpleClipHook_ = 0;
