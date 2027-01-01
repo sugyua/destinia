@@ -4,6 +4,20 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 52 (0.5.7.52) — 01/01/2027
+
+- Grp_fillRect inteiro em nativo: a ponte da build 51 mediu na tela
+  de selecao de personagens 9,5 FPS com ~104 ms/quadro e o perfil
+  apontou Grp_fillRect como funcao mais quente (477.416 instrucoes),
+  mesmo com o loop de pixels ja nativo — o custo era o ARM32 em
+  volta (entrada, clipping, laco de linhas). Agora um hook na
+  entrada executa a funcao inteira em C++ (solido e alpha, clip
+  identico ao original, inclusive o comportamento de x negativo) e
+  volta pelo LR; fora dos casos cobertos, o corpo emulado roda como
+  antes. Ponte, save e gameplay intactos; meta 16 FPS / 62,5 ms.
+- Prova: teste diferencial da logica (clip/solido/alpha/rascunho do
+  ALPHA16) e 50 quadros com hash identico ao original no CI.
+
 ## Build 51 (0.5.7.51) — 01/01/2027
 
 - Ponte de diagnostico iPhone -> PC via Tailscale (mesmo desenho do

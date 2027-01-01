@@ -1,5 +1,6 @@
 #include "arm_import_runtime.h"
 #include "DestiniaSound.h"
+#include "destinia_fillrect.h"
 #include "destinia_screenfx.h"
 #include "destinia_single_mode.h"
 #include "stall_watchdog.h"
@@ -85,6 +86,7 @@ ArmImportRuntime::~ArmImportRuntime() {
     for (uc_hook hook:stallEntryHooks_) uc_hook_del(uc_,hook);
     for (uc_hook hook:regionEntryHooks_) uc_hook_del(uc_,hook);
     if (fastFillHook_) uc_hook_del(uc_, fastFillHook_);
+    if (fastFillRectHook_) uc_hook_del(uc_, fastFillRectHook_);
     if (fastSpriteHook_) uc_hook_del(uc_, fastSpriteHook_);
     if (fastDodgeHook_) uc_hook_del(uc_, fastDodgeHook_);
     if (fastSimpleClipHook_) uc_hook_del(uc_, fastSimpleClipHook_);
@@ -198,25 +200,55 @@ bool ArmImportRuntime::enableRegionPerf(
     return true;
 }
 
-// The original Thumb pixel loop at +0xac70 writes one RGB565 pixel
-// per instruction iteration. Replace only that loop (not its clipping,
-// blend mode, bounds checks or caller) with one emulated-memory write.
-// The patch lives in Unicorn RAM; the original .so on disk is unchanged.
+// Build 52: Grp_fillRect (+0xab40) inteiro em nativo. Antes so o
+// loop de pixels da linha (+0xac70) era substituido; a medicao ao
+// vivo na selecao de personagens (477.416 instrucoes no profile,
+// ~104 ms/quadro) mostrou o custo no ARM32 em volta dele.
+//
+// A entrada NAO e remendada: o hook observa a entrada, executa os
+// casos cobertos em C++ e volta pelo LR; fora deles nao toca em
+// nada e o corpo original roda (com o hook de linha antigo ainda
+// ativo como reserva do caminho solido). Semantica/clip em
+// destinia_fillrect.h, transcrita da desmontagem.
 bool ArmImportRuntime::enableNativeFillRect(
     uint32_t imageBase, std::string &error) {
+    const uint32_t entry=imageBase+0x0000ab40;
     const uint32_t loop=imageBase+0x0000ac70;
-    uint16_t original=0;
-    if (!readBytes(loop,&original,sizeof(original)) ||
-        original!=0x801d) {
-        error="RGB565 hot loop signature mismatch";
+    uint16_t op0=0,op1=0,original=0;
+    uint32_t literal=0,gotOffset=0;
+    if (!readBytes(entry,&op0,sizeof(op0)) ||
+        !readBytes(entry+2,&op1,sizeof(op1)) ||
+        !readBytes(loop,&original,sizeof(original)) ||
+        !readBytes(imageBase+0xacf8u,&literal,sizeof(literal)) ||
+        !readBytes(imageBase+0xacfcu,&gotOffset,sizeof(gotOffset)) ||
+        op0!=0xb5f0u || op1!=0x465fu || original!=0x801d ||
+        literal!=0x00039568u || gotOffset!=0x164u) {
+        error="Grp_fillRect: assinatura Thumb inesperada";
         return false;
     }
+    // pc em +0xab5c vale +0xab60; +0xab60+0x39568 = GOT em +0x440c8.
+    const uint32_t got=imageBase+0x440c8u;
+    auto readSlot=[&](uint32_t offset,uint32_t &out,const char *what) {
+        if (!readBytes(got+offset,&out,sizeof(out)) || !out) {
+            error=std::string("Grp_fillRect: ponteiro invalido (")+what+")";
+            return false;
+        }
+        return true;
+    };
+    if (!readSlot(0x164u,fillRectGrpCtxPtr_,"Grp") ||
+        !readSlot(0x258u,fillRectFbTablePtr_,"tabela de framebuffers") ||
+        !readSlot(0x24cu,fillRectScreenWidthPtr_,"largura da tela") ||
+        !readSlot(0x2e0u,fillRectScreenHeightPtr_,"altura da tela") ||
+        !readSlot(0x2bcu,fillRectAlphaWords_[0],"ALPHA16 a") ||
+        !readSlot(0x20cu,fillRectAlphaWords_[1],"ALPHA16 b") ||
+        !readSlot(0x264u,fillRectAlphaWords_[2],"ALPHA16 mixed"))
+        return false;
     const uint16_t skipPixelLoop=0xe002; // Thumb: b +4 (to loop+8).
     if (!writeBytes(loop,&skipPixelLoop,sizeof(skipPixelLoop))) {
         error="Nao foi possivel ativar fast fill ARM32";
         return false;
     }
-    const uc_err e=uc_hook_add(
+    uc_err e=uc_hook_add(
         uc_,&fastFillHook_,UC_HOOK_CODE,
         reinterpret_cast<void *>(onFastFillRow),this,loop,loop);
     if (e!=UC_ERR_OK) {
@@ -224,7 +256,162 @@ bool ArmImportRuntime::enableNativeFillRect(
         error=std::string("Hook de preenchimento: ")+uc_strerror(e);
         return false;
     }
+    e=uc_hook_add(
+        uc_,&fastFillRectHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastFillRect),this,entry,entry);
+    if (e!=UC_ERR_OK) {
+        uc_hook_del(uc_,fastFillHook_);
+        fastFillHook_=0;
+        writeBytes(loop,&original,sizeof(original));
+        error=std::string("Grp_fillRect hook: ")+uc_strerror(e);
+        return false;
+    }
     return true;
+}
+
+void ArmImportRuntime::onFastFillRect(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handle=0,xRaw=0,yRaw=0,wRaw=0,sp=0,lr=0;
+    uint16_t hRaw=0;
+    if (!rt->readReg(UC_ARM_REG_R0,handle) ||
+        !rt->readReg(UC_ARM_REG_R1,xRaw) ||
+        !rt->readReg(UC_ARM_REG_R2,yRaw) ||
+        !rt->readReg(UC_ARM_REG_R3,wRaw) ||
+        !rt->readReg(UC_ARM_REG_SP,sp) ||
+        !rt->readReg(UC_ARM_REG_LR,lr) ||
+        !rt->readBytes(sp,&hRaw,sizeof(hRaw))) {
+        ++rt->nativeFillRectFallbacks_;
+        return; // corpo original decide (e falha igual, se for o caso)
+    }
+    auto fallback=[&]() { ++rt->nativeFillRectFallbacks_; };
+    auto done=[&]() {
+        ++rt->nativeFillRectCalls_;
+        rt->writeReg(UC_ARM_REG_PC,lr);
+    };
+    uint32_t screenHandle=0,bpp=0,drawOp=0,colorRaw=0,alpha=0;
+    if (!rt->readBytes(rt->fillRectGrpCtxPtr_,&screenHandle,4) ||
+        !rt->readBytes(rt->fillRectGrpCtxPtr_+0x48u,&bpp,4) ||
+        !rt->readBytes(rt->fillRectGrpCtxPtr_+0x64u,&drawOp,4) ||
+        !rt->readBytes(rt->fillRectGrpCtxPtr_+0x68u,&alpha,4) ||
+        !rt->readBytes(rt->fillRectGrpCtxPtr_+0x6cu,&colorRaw,4)) {
+        fallback();
+        return;
+    }
+    if (handle==screenHandle || bpp!=0x10u) { done(); return; }
+    // Dimensoes/ponteiro iguais aos MC_GRP_GET_FRAME_BUFFER_*.
+    uint32_t fbW=0,fbH=0,fbPtr=0;
+    if (handle==0) {
+        uint32_t w=0,h=0,entry=0;
+        if (!rt->readBytes(rt->fillRectScreenWidthPtr_,&w,4) ||
+            !rt->readBytes(rt->fillRectScreenHeightPtr_,&h,4) ||
+            !rt->readBytes(rt->fillRectFbTablePtr_,&entry,4) || !entry ||
+            !rt->readBytes(entry+8u,&fbPtr,4)) {
+            fallback();
+            return;
+        }
+        fbW=w&0xffffu;
+        fbH=h&0xffffu;
+    } else if (handle<=4u) {
+        uint32_t entry=0,w=0,h=0;
+        if (!rt->readBytes(rt->fillRectFbTablePtr_+handle*4u,&entry,4) ||
+            !entry ||
+            !rt->readBytes(entry,&w,4) ||
+            !rt->readBytes(entry+4u,&h,4) ||
+            !rt->readBytes(entry+8u,&fbPtr,4)) {
+            fallback();
+            return;
+        }
+        fbW=w&0xffffu;
+        fbH=h&0xffffu;
+    } else {
+        // handle>4: largura/altura/ponteiro 0 no original; o clip
+        // zera w/h e nada e desenhado.
+        done();
+        return;
+    }
+    const auto plan=destinia_fillrect::clip(
+        static_cast<int32_t>(xRaw),static_cast<int32_t>(yRaw),
+        static_cast<int32_t>(wRaw),
+        static_cast<int32_t>(static_cast<int16_t>(hRaw)),fbW,fbH);
+    if (!plan.draws()) { done(); return; }
+    if (!fbPtr || fbW>2048u || fbH>2048u ||
+        static_cast<uint64_t>(plan.wu)*static_cast<uint32_t>(plan.h)>
+            2048u*2048u) {
+        fallback();
+        return;
+    }
+    // Destino igual ao original, com a mesma aritmetica de 32 bits.
+    const uint32_t first=fbPtr+static_cast<uint32_t>(
+        (static_cast<int64_t>(plan.y)*fbW+plan.x)*2);
+    const int64_t rowStepBytes=
+        (static_cast<int64_t>(plan.wu)+plan.strideRemain)*2;
+    const int64_t lastRowOffset=rowStepBytes*(plan.h-1);
+    const int64_t minOffset=std::min<int64_t>(0,lastRowOffset);
+    const int64_t maxOffset=
+        std::max<int64_t>(0,lastRowOffset)+plan.wu*2;
+    const uint16_t color=static_cast<uint16_t>(colorRaw);
+    const bool alphaMode=(drawOp==1u);
+    destinia_fillrect::AlphaScratch scratch;
+    // Caminho direto no heap do convidado (o do iPhone): valida a
+    // faixa inteira antes de escrever o primeiro pixel.
+    if (rt->hasDirectHeap_ && first>=kHeapBase) {
+        const int64_t base=static_cast<int64_t>(first-kHeapBase);
+        if (base+minOffset>=0 &&
+            base+maxOffset<=static_cast<int64_t>(kHeapSize)) {
+            uint16_t *dst=reinterpret_cast<uint16_t *>(
+                rt->directHeap_.data()+base);
+            if (alphaMode)
+                destinia_fillrect::fillAlpha(dst,plan,color,alpha,&scratch);
+            else
+                destinia_fillrect::fillSolid(dst,plan,color);
+            if (alphaMode) {
+                rt->writeBytes(rt->fillRectAlphaWords_[0],
+                               &scratch.a,sizeof(scratch.a));
+                rt->writeBytes(rt->fillRectAlphaWords_[1],
+                               &scratch.b,sizeof(scratch.b));
+                rt->writeBytes(rt->fillRectAlphaWords_[2],
+                               &scratch.mixed,sizeof(scratch.mixed));
+            }
+            done();
+            return;
+        }
+        fallback();
+        return;
+    }
+    // Fora do heap direto (teste no host): linha a linha pela
+    // memoria do convidado, com buffer reutilizado.
+    if (rt->fillRectScratch_.size()<plan.wu)
+        rt->fillRectScratch_.resize(plan.wu);
+    for (int32_t row=0;row<plan.h;++row) {
+        const uint32_t rowAddr=static_cast<uint32_t>(
+            static_cast<int64_t>(first)+rowStepBytes*row);
+        uint16_t *buf=rt->fillRectScratch_.data();
+        if (alphaMode) {
+            if (!rt->readBytes(rowAddr,buf,plan.wu*2u)) {
+                rt->fail("Grp_fillRect: leitura do destino falhou");
+                return;
+            }
+            destinia_fillrect::Plan one=plan;
+            one.h=1;
+            destinia_fillrect::fillAlpha(buf,one,color,alpha,&scratch);
+        } else {
+            for (uint32_t i=0;i<plan.wu;++i) buf[i]=color;
+        }
+        if (!rt->writeBytes(rowAddr,buf,plan.wu*2u)) {
+            rt->fail("Grp_fillRect: escrita do destino falhou");
+            return;
+        }
+    }
+    if (alphaMode) {
+        rt->writeBytes(rt->fillRectAlphaWords_[0],
+                       &scratch.a,sizeof(scratch.a));
+        rt->writeBytes(rt->fillRectAlphaWords_[1],
+                       &scratch.b,sizeof(scratch.b));
+        rt->writeBytes(rt->fillRectAlphaWords_[2],
+                       &scratch.mixed,sizeof(scratch.mixed));
+    }
+    done();
 }
 
 void ArmImportRuntime::onFastFillRow(

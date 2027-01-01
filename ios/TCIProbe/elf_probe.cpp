@@ -705,6 +705,14 @@ static int destinia_probe_impl(
                     static_cast<unsigned long long>(
                         runtime->nativeBlurScreenCalls()));
             }
+            if (nativeFillEnabled) {
+                std::fprintf(stderr,
+                    "ARM32_NATIVE_FILLRECT calls=%llu fallbacks=%llu\n",
+                    static_cast<unsigned long long>(
+                        runtime->nativeFillRectCalls()),
+                    static_cast<unsigned long long>(
+                        runtime->nativeFillRectFallbacks()));
+            }
             if (std::getenv("DESTINIA_DIRECT_HEAP")) {
                 const auto counts=runtime->directAccessCounts();
                 std::fprintf(stderr,

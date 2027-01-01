@@ -101,6 +101,10 @@ public:
     std::string safeSaveStatus() const;
     bool safeSaveTakePendingEvent(std::string &event);
     std::pair<uint64_t,uint64_t> directAccessCounts() const;
+    uint64_t nativeFillRectCalls() const { return nativeFillRectCalls_; }
+    uint64_t nativeFillRectFallbacks() const {
+        return nativeFillRectFallbacks_;
+    }
     uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
     uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
     uint64_t nativePxlMultiplyCalls() const { return nativePxlMultiplyCalls_; }
@@ -114,6 +118,7 @@ private:
     static void onStallFunctionEntry(uc_engine *, uint64_t, uint32_t, void *);
     static void onRegionEntry(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastFillRow(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastFillRect(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSimpleClipRow(uc_engine *, uint64_t, uint32_t, void *);
@@ -170,6 +175,19 @@ private:
     destinia_region_perf::RegionPerf regionPerf_;
     std::atomic<bool> regionPerfEnabled_{true};
     uc_hook fastFillHook_ = 0;
+    uc_hook fastFillRectHook_ = 0;
+    // Build 52: Grp_fillRect inteiro. Ponteiros resolvidos da GOT
+    // (+0x440c8): +0x164 struct Grp, +0x258 tabela de framebuffers,
+    // +0x24c/+0x2e0 dimensoes especiais do handle 0 e os globais de
+    // rascunho do ALPHA16 (+0x2bc/+0x20c/+0x264).
+    uint32_t fillRectGrpCtxPtr_ = 0;
+    uint32_t fillRectFbTablePtr_ = 0;
+    uint32_t fillRectScreenWidthPtr_ = 0;
+    uint32_t fillRectScreenHeightPtr_ = 0;
+    std::array<uint32_t,3> fillRectAlphaWords_{};
+    uint64_t nativeFillRectCalls_ = 0;
+    uint64_t nativeFillRectFallbacks_ = 0;
+    std::vector<uint16_t> fillRectScratch_;
     uc_hook fastSpriteHook_ = 0;
     uc_hook fastDodgeHook_ = 0;
     uc_hook fastSimpleClipHook_ = 0;

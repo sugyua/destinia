@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ios/unicorn-poc
+      - muse/destinia/build-52-fillrect
     paths:
       - "ios/TCIProbe/**"
       - "ios/tools/**"
@@ -67,6 +68,12 @@ jobs:
             /tmp/unicorn-tci-macos-build/libunicorn-common.a \
             -lm -lpthread \
             -o /tmp/destinia_arm32_tests
+
+      - name: FillRect logic differential test
+        run: |
+          set -eux
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_fillrect_test.cpp -o /tmp/destinia-fillrect-test
+          /tmp/destinia-fillrect-test
 
       - name: Compare native RGB565 fill against original ARM32 renderer
         run: |

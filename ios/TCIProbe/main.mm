@@ -1133,7 +1133,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     }
     if ([action isEqualToString:@"set_native"]) {
         return @{@"ok": @NO,
-            @"message": @"peca nativa/update e compile-time neste codigo (flags do workflow); ligar ou desligar exige build novo. Ligadas na build 51: gfx, heap, alpha, dodge, simpleclip, pxlmultiply, screen, single_mode, combat_u3, u4_leaf(animacao). Desligadas: combat_fase6, u4_completo (defeito morte de monstro), u5_mapa (nem compilado). A/B sem build: set_region_perf, set_profile_every, set_live_log, mark+status na mesma cena."};
+            @"message": @"peca nativa/update e compile-time neste codigo (flags do workflow); ligar ou desligar exige build novo. Ligadas na build 52: gfx (fillRect inteiro), heap, alpha, dodge, simpleclip, pxlmultiply, screen, single_mode, combat_u3, u4_leaf(animacao). Desligadas: combat_fase6, u4_completo (defeito morte de monstro), u5_mapa (nem compilado). A/B sem build: set_region_perf, set_profile_every, set_live_log, mark+status na mesma cena."};
     }
     return @{@"ok": @NO, @"message": @"acao desconhecida"};
 }
