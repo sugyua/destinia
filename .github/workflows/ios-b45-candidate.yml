@@ -1,7 +1,7 @@
-name: Destinia iOS Build 55 (closeupScreen2 nativo do critico + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
+name: Destinia iOS Build 57 (screenfx nativo do critico + telemetria da 56 + closeup da 55 + inflate da 54 + drawClip da 53 + fillRect da 52 + ponte da 51)
 on:
   push:
-    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup]
+    branches: [codex/ios-b47-frame-timing, muse/destinia/telemetria-fila-reenvio, muse/destinia/telemetria-erro-interno-b49, muse/destinia/build-50-servidor-antiacumulo, muse/destinia/build-51-ponte, muse/destinia/build-52-fillrect, muse/destinia/build-53-drawclip, muse/destinia/build-54-inflate, muse/destinia/build-55-closeup, muse/destinia/build-56-telemetria, muse/destinia/build-57-screenfx]
     paths:
       - 'ios/TCIProbe/**'
       - 'ios/telemetry/**'
@@ -286,6 +286,30 @@ jobs:
           cmp /tmp/closeup-hashes-base.txt /tmp/closeup-hashes-native.txt
           grep 'ARM32_NATIVE_CLOSEUP' /tmp/closeup-native.log
           echo "Grp_closeupScreen2 nativo: 50/50 quadros identicos ao original"
+
+      - name: ScreenFx nativo igual ao original (diferencial + hash de quadros)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_screenfx_test.cpp -o /tmp/destinia-screenfx-test57
+          /tmp/destinia-screenfx-test57
+          DESTINIA_HASH_FRAMES=1 DESTINIA_PROBE_FRAMES=50 \
+            /tmp/destinia_probe_host_test game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/screenfx-base.log
+          cp /tmp/destinia-frame.ppm /tmp/screenfx-baseline.ppm
+          DESTINIA_HASH_FRAMES=1 DESTINIA_FAST_BRIGHT=1 DESTINIA_FAST_DARK=1 \
+            DESTINIA_FAST_GRAY=1 DESTINIA_FAST_BLUR=1 DESTINIA_PROBE_FRAMES=50 \
+            /tmp/destinia_probe_host_test game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/screenfx-native.log
+          cmp /tmp/screenfx-baseline.ppm /tmp/destinia-frame.ppm
+          grep '^ARM32_FRAME_HASH' /tmp/screenfx-base.log > /tmp/screenfx-hashes-base.txt
+          grep '^ARM32_FRAME_HASH' /tmp/screenfx-native.log > /tmp/screenfx-hashes-native.txt
+          test "$(wc -l < /tmp/screenfx-hashes-base.txt)" -eq 50
+          cmp /tmp/screenfx-hashes-base.txt /tmp/screenfx-hashes-native.txt
+          grep 'ARM32_NATIVE_BRIGHTSCREEN' /tmp/screenfx-native.log
+          grep 'ARM32_NATIVE_DARKSCREEN' /tmp/screenfx-native.log
+          grep 'ARM32_NATIVE_GRAYSCREEN' /tmp/screenfx-native.log
+          grep 'ARM32_NATIVE_BLURSCREEN' /tmp/screenfx-native.log
+          echo "ScreenFx nativo (bright/dark/gray/blur): 50/50 quadros identicos ao original"
 
       - name: Test diagnostic report buffer and frame pacing
         run: |
@@ -586,6 +610,7 @@ jobs:
             -DDESTINIA_NATIVE_SIMPLECLIP=1 \
             -DDESTINIA_NATIVE_PXLMULTIPLY=1 \
             -DDESTINIA_NATIVE_SCREEN=1 \
+            -DDESTINIA_NATIVE_SCREENFX=1 \
             -DDESTINIA_STALL_DIAGNOSTICS=1 \
             -DDESTINIA_NATIVE_SINGLE_MODE=1 \
             -DDESTINIA_NATIVE_COMBAT_U3=1 \
@@ -636,9 +661,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.56</string>
+            <string>0.5.7.57</string>
             <key>CFBundleVersion</key>
-            <string>56</string>
+            <string>57</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>

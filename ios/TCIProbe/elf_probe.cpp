@@ -312,9 +312,11 @@ static int destinia_probe_impl(
             }
 #if defined(DESTINIA_NATIVE_SCREENFX)
             // Fase 4: efeitos de tela nativos (bright/dark/gray/blur).
-            // DESLIGADO no build do iPhone ate o teste de hash de
-            // quadros no CI provar igualdade pixel a pixel; o workflow
-            // do dispositivo ainda NAO define DESTINIA_NATIVE_SCREENFX.
+            // Build 57: LIGADO no build do iPhone (workflow define
+            // DESTINIA_NATIVE_SCREENFX=1) apos a medicao na ponte da
+            // build 56 mostrar ~566 ms/quadro no golpe critico com
+            // os efeitos de tela inteira ainda emulados; prova no CI
+            // por hash de quadros (50/50 e 360/360) + teste unitario.
             const bool nativeBrightScreenEnabled=true;
             const bool nativeDarkScreenEnabled=true;
             const bool nativeGrayScreenEnabled=true;

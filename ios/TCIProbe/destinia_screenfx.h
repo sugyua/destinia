@@ -30,14 +30,13 @@
 // tambem sao escritos pelo hook, com o valor do ultimo pixel, igual ao
 // original — nada le esses valores no meio do loop.
 //
-// VERIFICACAO (ler antes de ligar): este arquivo so prova a matematica
-// contra a desmontagem (teste destinia_screenfx_test.cpp, valores
-// calculados a mao). A igualdade pixel a pixel com o original AINDA
-// depende do teste de hash de quadros no CI (macOS, 360/420 quadros) e
-// do teste de 10 minutos no iPhone. Por isso os hooks ficam DESLIGADOS
-// por padrao: so ligam com DESTINIA_FAST_BRIGHT / _DARK / _GRAY / _BLUR
-// no teste, ou com -DDESTINIA_NATIVE_SCREENFX=1 (que o workflow do
-// iPhone ainda NAO define). Ligar sem a prova seria trocar sem conferir.
+// VERIFICACAO: matematica contra a desmontagem (teste
+// destinia_screenfx_test.cpp) + igualdade pixel a pixel por hash de
+// quadros no CI (50/50 no candidato, 360/360 no ARM32 tests, modo
+// FAST_BRIGHT/DARK/GRAY/BLUR). Build 57 ligou no iPhone com
+// -DDESTINIA_NATIVE_SCREENFX=1: na build 56 o golpe critico ainda
+// custava ~566 ms/quadro (ponte, 01/01/2027) com os efeitos de tela
+// inteira emulados; o closeup ja era nativo desde a 55.
 #pragma once
 
 #include <cstddef>
