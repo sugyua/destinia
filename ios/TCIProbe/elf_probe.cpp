@@ -47,6 +47,36 @@ struct ActiveGame {
 };
 std::unique_ptr<ActiveGame> activeGame;
 
+// Build 63 (SLOW_LOAD): quadros isolados de ~380-400 ms em gameplay
+// (build 62, ponte: frames 317/578/927, delay do convidado 1000 ms
+// no quadro, RAM subindo) sem causa provada — SLOW_PROFILE da 58
+// custava FPS porque observava o caminho quente inteiro. Aqui so
+// funcoes de carregamento/save (zero chamadas no quadro normal),
+// relogio so na entrada delas: custo ~zero fora do carregamento.
+// Quadro >150 ms manda SLOW_PROFILE (mesmo canal da 58) com o topo
+// de carga + assets/inflate do quadro p/ a build seguinte corrigir
+// o sistema certo, um por vez.
+const std::pair<const char *,const char *> kSlowLoadFunctions[]={
+    {"IO_loadRes","loadRes"},
+    {"Img_loadWPN","loadWPN"},
+    {"WImg_loadNewWMBs","loadNewWMBs"},
+    {"WImg_loadWMB","loadWMB"},
+    {"WImg_loadWMBs","loadWMBs"},
+    {"WImg_loadSpWMBs","loadSpWMBs"},
+    {"loadAGD","loadAGD"},
+    {"Map_loadData","mapLoadData"},
+    {"Map_loadTile","mapLoadTile"},
+    {"loadQuestData","loadQuest"},
+    {"loadNPCData","loadNPC"},
+    {"GameCanvas_createNPC","createNPC"},
+    {"MMain_SaveData","saveData"},
+    {"Zlib_inflate","inflate"},
+};
+constexpr std::size_t kSlowLoadCount=
+    sizeof(kSlowLoadFunctions)/sizeof(kSlowLoadFunctions[0]);
+static_assert(kSlowLoadCount<=destinia_slow_profile::kMaxFunctions,
+              "lista do SLOW_LOAD estourou o teto");
+
 }
 
 static int destinia_probe_impl(
@@ -948,6 +978,21 @@ static int destinia_probe_impl(
             // Build 59: hooks do SLOW_PROFILE da 58 removidos (o
             // diagnostico cumpriu o papel e custava FPS geral:
             // 12,16 FPS na 58 contra 15,8 na 57).
+            // Build 63: SLOW_LOAD leve (so carga/save, ver lista no
+            // topo). Simbolo ausente so sai da lista, sem derrubar.
+            {
+                std::vector<std::pair<uint32_t,std::size_t>> loadEntries;
+                for (std::size_t i=0;i<kSlowLoadCount;++i)
+                    for (const auto &symbol:game->exports)
+                        if (symbol.second==kSlowLoadFunctions[i].first)
+                            loadEntries.emplace_back(symbol.first,i);
+                std::string loadHookError;
+                if (!loadEntries.empty() &&
+                    !game->runtime->enableSlowProfile(
+                        loadEntries,loadHookError))
+                    throw std::runtime_error(
+                        "Slow load hooks: "+loadHookError);
+            }
             activeGame=std::move(game);
         } else {
             runtime.reset();
@@ -1094,12 +1139,44 @@ extern "C" int destinia_game_step(
                       activeGame->nextFrame,error.c_str());
         return 0;
     }
-    (void)stepStart;
+    const double stepMs=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-stepStart).count();
     ++activeGame->nextFrame;
     *nextMs=delay;
     std::memcpy(frameOut,pixels.data(),
         static_cast<size_t>(activeGame->screenWidth)*240u*2u);
     message[0]=0;
+    // Build 63 (SLOW_LOAD): quadro lento ganha a linha de carga p/
+    // a ponte (main.mm ja encaminha o prefixo SLOW_PROFILE).
+    if (!profiling &&
+        stepMs>destinia_slow_profile::kReportThresholdMs) {
+        const auto &slow=activeGame->runtime->slowProfile();
+        std::string report="SLOW_PROFILE frame="+
+            std::to_string(activeGame->nextFrame-1)+
+            " step_ms="+std::to_string(static_cast<int>(stepMs))+
+            " next_ms="+std::to_string(delay)+" load:";
+        bool any=false;
+        for (std::size_t idx:slow.top(6)) {
+            if (idx>=kSlowLoadCount) continue;
+            any=true;
+            report+=" "+std::string(kSlowLoadFunctions[idx].second)+
+                ":"+std::to_string(static_cast<int>(slow.ms(idx)))+
+                "ms/"+std::to_string(slow.calls[idx]);
+        }
+        if (!any) report+=" nenhum";
+        report+=" assets="+
+            std::to_string(activeGame->runtime->slowLoadAssetOpens())+
+            " last_asset="+
+            (activeGame->runtime->slowLoadLastAsset().empty()
+                 ? std::string("-")
+                 : activeGame->runtime->slowLoadLastAsset())+
+            " inflate_native="+
+            std::to_string(activeGame->runtime->slowLoadInflateNative())+
+            " inflate_fallback="+
+            std::to_string(
+                activeGame->runtime->slowLoadInflateFallback());
+        std::snprintf(message,capacity,"%s",report.c_str());
+    }
     if (profiling) {
         std::map<std::string,uint64_t> totals;
         for (const auto &block:activeGame->runtime->profiledBlocks()) {

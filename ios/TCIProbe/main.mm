@@ -385,6 +385,36 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property (strong,nonatomic) UIWindow *window;
+// Build 63: scene lifecycle de verdade (manifest no Info.plist +
+// delegate de cena). Sem isso, app linkado com SDK novo e morto na
+// abertura pelo iOS novo (crash da build 55 do PC, SDK 27.3); o
+// contorno -Wl,-platform_version,ios,15.0,18.5 sai do script do PC.
+- (void)attachWindowScene:(UIWindowScene *)scene;
+- (void)sceneWillResignActive;
+- (void)sceneDidBecomeActive;
+@end
+
+@interface DestiniaSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (strong,nonatomic) UIWindow *window;
+@end
+
+@implementation DestiniaSceneDelegate
+- (void)scene:(UIScene *)scene
+    willConnectToSession:(UISceneSession *)session
+                 options:(UISceneConnectionOptions *)options {
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    AppDelegate *app=(AppDelegate *)UIApplication.sharedApplication.delegate;
+    [app attachWindowScene:(UIWindowScene *)scene];
+    self.window=app.window;
+}
+- (void)sceneWillResignActive:(UIScene *)scene {
+    [(AppDelegate *)UIApplication.sharedApplication.delegate
+        sceneWillResignActive];
+}
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    [(AppDelegate *)UIApplication.sharedApplication.delegate
+        sceneDidBecomeActive];
+}
 @end
 
 // Fase 5: telas nativas desligadas (runtime ou compile-time) = comportamento
@@ -1287,7 +1317,24 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     _gameQueue=dispatch_queue_create(
         "com.destinia.arm32.interpreter",DISPATCH_QUEUE_SERIAL);
     _controller=[[DestiniaViewController alloc] init];
-    self.window=[[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    // Build 63: a janela nasce na cena (attachWindowScene:), que o
+    // sistema chama logo apos este retorno. Tudo que depende da
+    // largura do jogo (safe area) comeca la, na mesma ordem de antes.
+    return YES;
+}
+
+- (UISceneConfiguration *)application:(UIApplication *)application
+    configurationForConnectingSceneSession:(UISceneSession *)session
+                                   options:(UISceneConnectionOptions *)options {
+    UISceneConfiguration *config=[[UISceneConfiguration alloc]
+        initWithName:@"Default Configuration" sessionRole:session.role];
+    config.delegateClass=[DestiniaSceneDelegate class];
+    return config;
+}
+
+- (void)attachWindowScene:(UIWindowScene *)scene {
+    if (self.window) return; // cena unica; reconexao nao reinicia o jogo
+    self.window=[[UIWindow alloc] initWithWindowScene:scene];
     self.window.rootViewController=_controller;
     [self.window makeKeyAndVisible];
     // Build 61: captura os safeAreaInsets reais com a view ja na
@@ -1446,9 +1493,19 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             [self armTimerNs:62500000ULL];
         }
     });
-    return YES;
 }
 
+// Build 63: com cena, resign/become chegam pela cena; os metodos de
+// app abaixo seguem como reserva (ambos idempotentes).
+- (void)sceneWillResignActive {
+    _paused.store(true);
+    destinia::SoundManager::shared().setBackgrounded(true);
+    [_cloudTelemetry flush];
+}
+- (void)sceneDidBecomeActive {
+    _paused.store(false);
+    destinia::SoundManager::shared().setBackgrounded(false);
+}
 - (void)applicationWillResignActive:(UIApplication *)application {
     _paused.store(true);
     destinia::SoundManager::shared().setBackgrounded(true);

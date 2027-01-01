@@ -698,9 +698,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.62</string>
+            <string>0.5.7.63</string>
             <key>CFBundleVersion</key>
-            <string>62</string>
+            <string>63</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>
@@ -731,6 +731,23 @@ jobs:
             </array>
             <key>UIDeviceFamily</key>
             <array><integer>1</integer></array>
+            <key>UIApplicationSceneManifest</key>
+            <dict>
+              <key>UIApplicationSupportsMultipleScenes</key>
+              <false/>
+              <key>UISceneConfigurations</key>
+              <dict>
+                <key>UIWindowSceneSessionRoleApplication</key>
+                <array>
+                  <dict>
+                    <key>UISceneConfigurationName</key>
+                    <string>Default Configuration</string>
+                    <key>UISceneDelegateClassName</key>
+                    <string>DestiniaSceneDelegate</string>
+                  </dict>
+                </array>
+              </dict>
+            </dict>
             <key>UILaunchScreen</key>
             <dict/>
             <key>CFBundleIcons</key>

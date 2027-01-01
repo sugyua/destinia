@@ -477,6 +477,23 @@ jobs:
             </array>
             <key>UIDeviceFamily</key>
             <array><integer>1</integer></array>
+            <key>UIApplicationSceneManifest</key>
+            <dict>
+              <key>UIApplicationSupportsMultipleScenes</key>
+              <false/>
+              <key>UISceneConfigurations</key>
+              <dict>
+                <key>UIWindowSceneSessionRoleApplication</key>
+                <array>
+                  <dict>
+                    <key>UISceneConfigurationName</key>
+                    <string>Default Configuration</string>
+                    <key>UISceneDelegateClassName</key>
+                    <string>DestiniaSceneDelegate</string>
+                  </dict>
+                </array>
+              </dict>
+            </dict>
             <key>UILaunchScreen</key>
             <dict/>
             <key>CFBundleIcons</key>

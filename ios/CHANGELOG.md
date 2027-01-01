@@ -4,6 +4,23 @@
 > [as alterações de gameplay do Windows 0.17.4 Beta](../CHANGELOG.md).
 > O motor efetivamente carregado continua sendo o APK Android 1.0.6.
 
+## Build 63 (0.5.7.63) — 01/01/2027
+
+- Scene lifecycle de verdade: `UIApplicationSceneManifest` no
+  Info.plist (cena unica, `DestiniaSceneDelegate`) e a janela nasce
+  na cena (`initWithWindowScene:`); resign/become chegam pela cena.
+  Correcao definitiva do crash de abertura com SDK novo (build 55
+  do PC, SDK 27.3): o contorno `-Wl,-platform_version,ios,15.0,18.5`
+  sai do script de compilacao do PC e o binario passa a carimbar o
+  SDK atual. Sem mudanca visual/gameplay.
+- Quadros isolados de ~380-400 ms em gameplay (build 62 na ponte:
+  frames 317/578/927, delay do convidado de 1000 ms no quadro):
+  SLOW_LOAD leve — atribuicao so das funcoes de carregamento/save
+  (zero chamadas no quadro normal, sem o custo de FPS do
+  SLOW_PROFILE da 58) + assets/inflate do quadro na linha
+  `SLOW_PROFILE` da ponte, p/ corrigir o sistema certo na proxima.
+  Asset em cache sem copia dupla no caminho de carregamento.
+
 ## Build 61 (0.5.7.61) — 01/01/2027
 
 - Safe area em landscape: na build 60 (aprovada, 15,8 FPS) a

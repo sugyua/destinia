@@ -3132,39 +3132,44 @@ void ArmImportRuntime::dispatchJni(uint32_t address) {
             fail("JNI: nome do asset invalido"); return;
         }
         const auto source=std::filesystem::path(assetsRoot_)/asset;
-        auto getOrLoadAssetData = [&]() -> std::vector<uint8_t> {
+        // Build 63: contador do SLOW_LOAD + sem copia dupla do asset
+        // (antes getOrLoadAssetData devolvia copia e o chamador
+        // copiava de novo p/ arrays_; agora referencia o cache e so
+        // a copia final, que o jogo pode alterar, continua).
+        ++frameAssetOpens_;
+        frameLastAsset_ = asset;
+        static const std::vector<uint8_t> kEmptyAsset;
+        auto getOrLoadAssetData = [&]() -> const std::vector<uint8_t> & {
             auto it = translatedAssetCache_.find(asset);
-            if (it != translatedAssetCache_.end()) {
-                return it->second;
-            }
+            if (it != translatedAssetCache_.end()) return it->second;
             std::ifstream stream(source, std::ios::binary | std::ios::ate);
-            if (!stream) return {};
+            if (!stream) return kEmptyAsset;
             const auto length = stream.tellg();
-            if (length < 0 || length > static_cast<std::streamoff>(kMaxTransfer)) return {};
+            if (length < 0 || length > static_cast<std::streamoff>(kMaxTransfer)) return kEmptyAsset;
             std::vector<uint8_t> data(static_cast<size_t>(length));
             stream.seekg(0);
             if (!data.empty() && !stream.read(reinterpret_cast<char *>(data.data()), length)) {
-                return {};
+                return kEmptyAsset;
             }
             if (portugueseTextEnabled_ && destinia::isPortugueseAsset(asset)) {
                 auto logNote = [](const std::string &) {};
                 destinia::applyPortugueseText(true, asset, data, logNote);
             }
-            translatedAssetCache_[asset] = data;
-            return data;
+            return translatedAssetCache_.emplace(asset, std::move(data))
+                .first->second;
         };
 
         if (index==129 && c==3) {
             if (portugueseTextEnabled_ && destinia::isPortugueseAsset(asset)) {
-                const auto data = getOrLoadAssetData();
-                result = static_cast<uint32_t>(data.size());
+                result = static_cast<uint32_t>(getOrLoadAssetData().size());
             } else {
                 std::error_code ec;
                 const auto n = std::filesystem::file_size(source, ec);
                 result = ec || n > UINT32_MAX ? 0 : static_cast<uint32_t>(n);
             }
         } else if (index==114 && c==4) {
-            std::vector<uint8_t> data = getOrLoadAssetData();
+            const std::vector<uint8_t> &cached = getOrLoadAssetData();
+            std::vector<uint8_t> data = cached;
             if (data.empty()) {
                 std::error_code ec;
                 if (std::filesystem::exists(source, ec) && std::filesystem::file_size(source, ec) == 0) {
@@ -3324,6 +3329,13 @@ bool ArmImportRuntime::runGameFrame(
         screenArray_=nextArray_++;
         arrays_[screenArray_].assign(kFrameBytes,0);
     }
+    // Build 63 (SLOW_LOAD): zera a atribuicao de carregamento do
+    // quadro (hooks so nas funcoes de carga/save, raras em gameplay).
+    resetSlowProfileFrame();
+    frameAssetOpens_ = 0;
+    frameLastAsset_.clear();
+    frameInflateNative0_ = nativeInflateCalls_;
+    frameInflateFallback0_ = nativeInflateFallbacks_;
     // Build 62: autoloot de ouro antes do quadro, igual ao PC
     // (collect antes do jniRun, um alvo a cada 4 quadros).
     if (!collectAutoGold(frameNumber, error)) return false;

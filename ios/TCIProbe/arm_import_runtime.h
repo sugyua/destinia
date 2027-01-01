@@ -118,6 +118,18 @@ public:
     const destinia_slow_profile::SlowProfile &slowProfile() const {
         return slowProfile_;
     }
+    // Build 63 (SLOW_LOAD): deltas do quadro p/ a linha do quadro
+    // lento — assets abertos (nome do ultimo), inflate nativo x
+    // fallback emulado. Contador so mexe em abertura de asset/hook
+    // de carregamento: custo zero no quadro normal de gameplay.
+    uint64_t slowLoadAssetOpens() const { return frameAssetOpens_; }
+    const std::string &slowLoadLastAsset() const { return frameLastAsset_; }
+    uint64_t slowLoadInflateNative() const {
+        return nativeInflateCalls_ - frameInflateNative0_;
+    }
+    uint64_t slowLoadInflateFallback() const {
+        return nativeInflateFallbacks_ - frameInflateFallback0_;
+    }
     bool regionPerfEnabled() const {
         return regionPerfEnabled_.load(std::memory_order_relaxed);
     }
@@ -246,6 +258,10 @@ private:
     std::vector<uc_hook> slowProfileEntryHooks_;
     std::map<uint32_t, std::size_t> slowProfileByPc_;
     destinia_slow_profile::SlowProfile slowProfile_;
+    uint64_t frameAssetOpens_ = 0;
+    std::string frameLastAsset_;
+    uint64_t frameInflateNative0_ = 0;
+    uint64_t frameInflateFallback0_ = 0;
     std::atomic<bool> regionPerfEnabled_{true};
     uc_hook fastFillHook_ = 0;
     uc_hook fastFillRectHook_ = 0;
