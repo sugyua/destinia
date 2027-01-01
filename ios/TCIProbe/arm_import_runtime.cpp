@@ -3,6 +3,7 @@
 #include "destinia_fillrect.h"
 #include "destinia_drawclip.h"
 #include "destinia_inflate.h"
+#include "destinia_closeup.h"
 #include "destinia_screenfx.h"
 #include "destinia_single_mode.h"
 #include "stall_watchdog.h"
@@ -90,6 +91,7 @@ ArmImportRuntime::~ArmImportRuntime() {
     if (fastFillHook_) uc_hook_del(uc_, fastFillHook_);
     if (fastFillRectHook_) uc_hook_del(uc_, fastFillRectHook_);
     if (fastDrawClipHook_) uc_hook_del(uc_, fastDrawClipHook_);
+    if (fastCloseupHook_) uc_hook_del(uc_, fastCloseupHook_);
     if (fastSpriteHook_) uc_hook_del(uc_, fastSpriteHook_);
     if (fastDodgeHook_) uc_hook_del(uc_, fastDodgeHook_);
     if (fastSimpleClipHook_) uc_hook_del(uc_, fastSimpleClipHook_);
@@ -501,6 +503,151 @@ void ArmImportRuntime::onFastInflate(
     }
     ++rt->nativeInflateCalls_;
     rt->writeReg(UC_ARM_REG_PC,lr);
+}
+
+// Build 55: Grp_closeupScreen2 (+0xa788) inteiro em nativo.
+//
+// Era o custo restante do golpe critico depois da 54 (~890 ms por
+// quadro, 3 quadros, medido na ponte): heroHitProc retorna 2 no
+// critico, checkMonsterBeaten grava 4 em GameCanvas+0x4862 e o
+// GameCanvas_mPaint chama Grp_closeupScreen2(handle, campo+64) --
+// zoom de tela cheia 400x240 em 4 quadrantes, inteiro emulado, um
+// por quadro enquanto o campo conta 4,3,2,1.
+//
+// Mesmo desenho das builds 52-54: hook na entrada sem remendar,
+// casos cobertos (destinia_closeup.h) executam em C++ no proprio
+// framebuffer e voltam pelo LR; fora deles nao toca em nada e o
+// corpo emulado roda. bpp != 0x10 e no-op igual ao original.
+bool ArmImportRuntime::enableNativeCloseup(
+    uint32_t imageBase, std::string &error) {
+    const uint32_t entry=imageBase+0x0000a788u;
+    uint16_t op0=0,op1=0;
+    uint32_t literal=0,gotOffset=0;
+    if (!readBytes(entry,&op0,sizeof(op0)) ||
+        !readBytes(entry+2,&op1,sizeof(op1)) ||
+        !readBytes(imageBase+0xa930u,&literal,sizeof(literal)) ||
+        !readBytes(imageBase+0xa934u,&gotOffset,sizeof(gotOffset)) ||
+        op0!=0xb5f0u || op1!=0x465fu ||
+        literal!=0x00039918u || gotOffset!=0x164u) {
+        error="Grp_closeupScreen2: assinatura Thumb inesperada";
+        return false;
+    }
+    // add r4,pc em +0xa7ac (pc=+0xa7b0): +0xa7b0+0x39918 = GOT em
+    // +0x440c8, mesma base das builds 52/53; slot +0x164 = Grp.
+    const uint32_t got=imageBase+0x440c8u;
+    auto readSlot=[&](uint32_t offset,uint32_t &out,const char *what) {
+        if (!readBytes(got+offset,&out,sizeof(out)) || !out) {
+            error=std::string("Grp_closeupScreen2: ponteiro invalido (")+
+                  what+")";
+            return false;
+        }
+        return true;
+    };
+    if (!readSlot(0x164u,closeupGrpCtxPtr_,"Grp") ||
+        !readSlot(0x258u,closeupFbTablePtr_,"tabela de framebuffers") ||
+        !readSlot(0x24cu,closeupScreenWidthPtr_,"largura da tela") ||
+        !readSlot(0x2e0u,closeupScreenHeightPtr_,"altura da tela"))
+        return false;
+    const uc_err e=uc_hook_add(
+        uc_,&fastCloseupHook_,UC_HOOK_CODE,
+        reinterpret_cast<void *>(onFastCloseup),this,entry,entry);
+    if (e!=UC_ERR_OK) {
+        error=std::string("Grp_closeupScreen2 hook: ")+uc_strerror(e);
+        return false;
+    }
+    return true;
+}
+
+void ArmImportRuntime::onFastCloseup(
+    uc_engine *, uint64_t, uint32_t, void *opaque) {
+    auto *rt=static_cast<ArmImportRuntime *>(opaque);
+    uint32_t handleRaw=0,zoomRaw=0,lr=0;
+    if (!rt->readReg(UC_ARM_REG_R0,handleRaw) ||
+        !rt->readReg(UC_ARM_REG_R1,zoomRaw) ||
+        !rt->readReg(UC_ARM_REG_LR,lr)) {
+        ++rt->nativeCloseupFallbacks_;
+        return;
+    }
+    auto fallback=[&]() { ++rt->nativeCloseupFallbacks_; };
+    auto done=[&]() {
+        ++rt->nativeCloseupCalls_;
+        rt->writeReg(UC_ARM_REG_PC,lr);
+    };
+    uint32_t bpp=0;
+    if (!rt->readBytes(rt->closeupGrpCtxPtr_+0x48u,&bpp,4)) {
+        fallback();
+        return;
+    }
+    // Original: bpp != 16 retorna sem tocar em nada.
+    if (bpp!=0x10u) { done(); return; }
+    const int32_t handle=static_cast<int32_t>(handleRaw);
+    const int32_t zoom=static_cast<int32_t>(zoomRaw);
+    if (handle<0 || handle>4) { fallback(); return; }
+    // Dimensoes/ponteiro iguais aos MC_GRP_GET_FRAME_BUFFER_*.
+    int32_t fbW=0,fbH=0;
+    uint32_t fbPtr=0;
+    {
+        uint32_t entry=0,w=0,h=0;
+        if (!rt->readBytes(rt->closeupFbTablePtr_+
+                           static_cast<uint32_t>(handle)*4u,&entry,4)) {
+            fallback();
+            return;
+        }
+        if (handle==0) {
+            if (!rt->readBytes(rt->closeupScreenWidthPtr_,&w,4) ||
+                !rt->readBytes(rt->closeupScreenHeightPtr_,&h,4)) {
+                fallback();
+                return;
+            }
+        } else if (entry) {
+            if (!rt->readBytes(entry,&w,4) ||
+                !rt->readBytes(entry+4u,&h,4)) {
+                fallback();
+                return;
+            }
+        }
+        if (entry && !rt->readBytes(entry+8u,&fbPtr,4)) {
+            fallback();
+            return;
+        }
+        fbW=static_cast<int32_t>(w);
+        fbH=static_cast<int32_t>(h);
+    }
+    if (!fbPtr || !destinia_closeup::covered(fbW,fbH,zoom)) {
+        fallback();
+        return;
+    }
+    const size_t pixels=static_cast<size_t>(fbW)*fbH;
+    const uint64_t bytes=static_cast<uint64_t>(pixels)*2u;
+    if (rt->hasDirectHeap_ && fbPtr>=kHeapBase &&
+        static_cast<uint64_t>(fbPtr)+bytes<=
+            static_cast<uint64_t>(kHeapBase)+kHeapSize) {
+        uint16_t *fb=reinterpret_cast<uint16_t *>(
+            rt->directHeap_.data()+(fbPtr-kHeapBase));
+        destinia_closeup::draw(fb,fbW,fbH,zoom);
+        done();
+        return;
+    }
+    if (rt->hasDirectHeap_ && fbPtr>=kHeapBase) {
+        fallback(); // destino no heap mas regiao fora dele
+        return;
+    }
+    // Fora do heap direto (teste no host): copia a tela, aplica o
+    // zoom na copia em ordem e devolve; o resultado e o mesmo do
+    // original no lugar, porque as leituras sao da propria tela.
+    rt->closeupScratch_.resize(pixels);
+    if (!rt->readBytes(fbPtr,rt->closeupScratch_.data(),
+                       static_cast<size_t>(bytes))) {
+        fallback();
+        return;
+    }
+    destinia_closeup::draw(rt->closeupScratch_.data(),fbW,fbH,zoom);
+    if (!rt->writeBytes(fbPtr,rt->closeupScratch_.data(),
+                        static_cast<size_t>(bytes))) {
+        rt->fail("Grp_closeupScreen2: escrita do destino falhou");
+        return;
+    }
+    done();
 }
 
 // Build 53: Grp_drawClipWImageP (+0xbb90) inteiro em nativo. Antes

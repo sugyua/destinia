@@ -7,6 +7,7 @@ on:
       - muse/destinia/build-52-fillrect
       - muse/destinia/build-53-drawclip
       - muse/destinia/build-54-inflate
+      - muse/destinia/build-55-closeup
     paths:
       - "ios/TCIProbe/**"
       - "ios/tools/**"
@@ -98,6 +99,12 @@ jobs:
           set -eux
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_inflate_test.cpp -o /tmp/destinia-inflate-test
           /tmp/destinia-inflate-test game/assets
+
+      - name: Closeup logic differential test
+        run: |
+          set -eux
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_closeup_test.cpp -o /tmp/destinia-closeup-test
+          /tmp/destinia-closeup-test
 
       - name: Compare native RGB565 fill against original ARM32 renderer
         run: |
@@ -206,6 +213,20 @@ jobs:
           grep 'ARM32_NATIVE_INFLATE' /tmp/destinia-frames-inflate.log
           grep -Eq 'ARM32_NATIVE_INFLATE calls=[1-9]' /tmp/destinia-frames-inflate.log
           echo "Native inflate: 360/360 frames byte-identical"
+          DESTINIA_HASH_FRAMES=1 DESTINIA_DIRECT_HEAP=1 \
+            DESTINIA_FAST_FILL=1 DESTINIA_FAST_SPRITE=1 \
+            DESTINIA_FAST_ALPHA=1 DESTINIA_FAST_DRAWCLIP=1 \
+            DESTINIA_FAST_INFLATE=1 DESTINIA_FAST_CLOSEUP=1 \
+            DESTINIA_PROBE_FRAMES=360 \
+            /tmp/destinia_arm32_tests game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/destinia-frames-closeup.log
+          cmp /tmp/destinia-endurance-baseline.ppm /tmp/destinia-frame.ppm
+          grep '^ARM32_FRAME_HASH' /tmp/destinia-frames-closeup.log \
+            > /tmp/destinia-hashes-closeup.txt
+          test "$(wc -l < /tmp/destinia-hashes-closeup.txt)" -eq 360
+          cmp /tmp/destinia-hashes-base.txt /tmp/destinia-hashes-closeup.txt
+          grep 'ARM32_NATIVE_CLOSEUP' /tmp/destinia-frames-closeup.log
+          echo "Native closeup: 360/360 frames byte-identical"
 
       - name: Upload original game framebuffer
         if: success()

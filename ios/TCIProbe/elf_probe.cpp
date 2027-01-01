@@ -214,6 +214,7 @@ static int destinia_probe_impl(
             const bool nativeSpriteEnabled=true;
             const bool nativeDrawClipEnabled=true;
             const bool nativeInflateEnabled=true;
+            const bool nativeCloseupEnabled=true;
 #else
             const bool nativeFillEnabled=
                 std::getenv("DESTINIA_FAST_FILL")!=nullptr;
@@ -223,6 +224,8 @@ static int destinia_probe_impl(
                 std::getenv("DESTINIA_FAST_DRAWCLIP")!=nullptr;
             const bool nativeInflateEnabled=
                 std::getenv("DESTINIA_FAST_INFLATE")!=nullptr;
+            const bool nativeCloseupEnabled=
+                std::getenv("DESTINIA_FAST_CLOSEUP")!=nullptr;
 #endif
             if (nativeFillEnabled &&
                 !runtime->enableNativeFillRect(
@@ -247,6 +250,12 @@ static int destinia_probe_impl(
                     static_cast<uint32_t>(base),runtimeError)) {
                 throw std::runtime_error(
                     "Falha no Zlib_inflate nativo: "+runtimeError);
+            }
+            if (nativeCloseupEnabled &&
+                !runtime->enableNativeCloseup(
+                    static_cast<uint32_t>(base),runtimeError)) {
+                throw std::runtime_error(
+                    "Falha no Grp_closeupScreen2 nativo: "+runtimeError);
             }
 #if defined(DESTINIA_NATIVE_ALPHA)
             // Native alpha is enabled only for iOS builds after the original
@@ -738,6 +747,14 @@ static int destinia_probe_impl(
                         runtime->nativeInflateCalls()),
                     static_cast<unsigned long long>(
                         runtime->nativeInflateFallbacks()));
+            }
+            if (nativeCloseupEnabled) {
+                std::fprintf(stderr,
+                    "ARM32_NATIVE_CLOSEUP calls=%llu fallbacks=%llu\n",
+                    static_cast<unsigned long long>(
+                        runtime->nativeCloseupCalls()),
+                    static_cast<unsigned long long>(
+                        runtime->nativeCloseupFallbacks()));
             }
             if (nativeDrawClipEnabled) {
                 std::fprintf(stderr,

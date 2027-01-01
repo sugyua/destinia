@@ -37,6 +37,8 @@ public:
     bool enableNativeDrawClip(uint32_t imageBase, std::string &error);
     // Build 54: Zlib_inflate inteiro em nativo (recursos ZCP).
     bool enableNativeInflate(uint32_t imageBase, std::string &error);
+    // Build 55: Grp_closeupScreen2 inteiro (zoom do golpe critico).
+    bool enableNativeCloseup(uint32_t imageBase, std::string &error);
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
     bool enableNativeSimpleClipRow(uint32_t imageBase, std::string &error);
@@ -117,6 +119,10 @@ public:
     uint64_t nativeInflateFallbacks() const {
         return nativeInflateFallbacks_;
     }
+    uint64_t nativeCloseupCalls() const { return nativeCloseupCalls_; }
+    uint64_t nativeCloseupFallbacks() const {
+        return nativeCloseupFallbacks_;
+    }
     uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
     uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
     uint64_t nativePxlMultiplyCalls() const { return nativePxlMultiplyCalls_; }
@@ -133,6 +139,7 @@ private:
     static void onFastFillRect(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDrawClip(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastInflate(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastCloseup(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSimpleClipRow(uc_engine *, uint64_t, uint32_t, void *);
@@ -225,6 +232,17 @@ private:
     uint64_t nativeInflateFallbacks_ = 0;
     std::vector<uint8_t> inflateSrc_;
     std::vector<uint8_t> inflateOut_;
+    // Build 55: Grp_closeupScreen2 (+0xa788), zoom de tela cheia do
+    // golpe critico. Ponteiros da mesma GOT (+0x440c8): +0x164 Grp,
+    // +0x258 tabela FB, +0x24c/+0x2e0 dimensoes do handle 0.
+    uc_hook fastCloseupHook_ = 0;
+    uint32_t closeupGrpCtxPtr_ = 0;
+    uint32_t closeupFbTablePtr_ = 0;
+    uint32_t closeupScreenWidthPtr_ = 0;
+    uint32_t closeupScreenHeightPtr_ = 0;
+    uint64_t nativeCloseupCalls_ = 0;
+    uint64_t nativeCloseupFallbacks_ = 0;
+    std::vector<uint16_t> closeupScratch_;
     uc_hook fastSpriteHook_ = 0;
     uc_hook fastDodgeHook_ = 0;
     uc_hook fastSimpleClipHook_ = 0;
