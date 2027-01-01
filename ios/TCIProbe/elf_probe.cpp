@@ -247,6 +247,29 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha na viewport larga: "+runtimeError);
             }
+            // Build 62: autoloot de ouro com raio maximo (pedido do
+            // Marcio: pegar de qualquer lugar do mapa). Simbolos
+            // resolvidos pelo nome; Game conferido no runtime.
+            {
+                std::map<std::string,uint32_t> lootSymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas" ||
+                         image.names[i]=="GameCanvas_mKeyPressed"))
+                        lootSymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                if (lootSymbols.size()!=3 ||
+                    !runtime->enableAutoGold(
+                        static_cast<uint32_t>(base),
+                        lootSymbols["Game"],lootSymbols["GameCanvas"],
+                        lootSymbols["GameCanvas_mKeyPressed"],
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha no autoloot de ouro: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;

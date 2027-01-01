@@ -763,6 +763,156 @@ bool ArmImportRuntime::enableWideViewport(
     return true;
 }
 
+// Build 62: coleta automatica de ouro com raio maximo. Espelho do
+// LootQolRuntime do PC (common/loot_qol_runtime.h, APK 1.0.6
+// verificado), so ouro e sem a parte visual/materiais:
+//  - a cada 4 quadros, antes do jniRun, se houver ouro ativo no
+//    mapa chama GameCanvas_mKeyPressed(6), o caminho original de
+//    coleta, com autoGoldTarget_ marcando o alvo;
+//  - guarda em 0x12444 (checagem "drop coletavel": ativo e
+//    |dx|,|dy| <= 19): durante a coleta automatica devolve 1 so
+//    pro alvo e 0 pros outros, sem olhar distancia — e isso que
+//    faz o raio ser o mapa inteiro em vez dos 19 px nativos;
+//  - guardas em 0x209e4/0x208d2 cortam a cauda de NPC/ataque e o
+//    efeito colateral de auto-target, igual ao PC;
+//  - suspensa fora de gameplay (canvas != GameCanvas, modo
+//    Game+0x4854 != 0) e com Game+0x4866 != 0, igual ao PC;
+//  - tentativa sem coleta espera 32 quadros naquele slot.
+// Nao escreve no save: quem credita o ouro e o codigo original.
+bool ArmImportRuntime::enableAutoGold(
+    uint32_t imageBase, uint32_t gameAddress,
+    uint32_t canvasAddress, uint32_t pressAddress,
+    std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress || !pressAddress) {
+        error = "Autoloot: simbolos Game/GameCanvas/mKeyPressed ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Autoloot: layout ARM incompativel (Game)";
+        return false;
+    }
+    autoGoldBase_ = imageBase;
+    autoGoldGame_ = gameAddress;
+    autoGoldCanvas_ = canvasAddress;
+    autoGoldPress_ = pressAddress;
+    for (uint32_t offset : {0x12444u, 0x209e4u, 0x208d2u}) {
+        uc_hook hook = 0;
+        const uc_err e = uc_hook_add(
+            uc_, &hook, UC_HOOK_CODE,
+            reinterpret_cast<void *>(onAutoGoldGuard), this,
+            imageBase + offset, imageBase + offset);
+        if (e != UC_ERR_OK) {
+            error = std::string("Autoloot: hook guarda: ") +
+                    uc_strerror(e);
+            return false;
+        }
+        autoGoldHooks_.push_back(hook);
+    }
+    return true;
+}
+
+void ArmImportRuntime::onAutoGoldGuard(
+    uc_engine *, uint64_t pc, uint32_t, void *data) {
+    auto &self = *static_cast<ArmImportRuntime *>(data);
+    if (self.autoGoldTarget_ < 0) return;
+    const uint32_t offset =
+        static_cast<uint32_t>(pc) - self.autoGoldBase_;
+    if (offset == 0x12444u) {
+        uint32_t lr = 0, index = 0;
+        if (!self.readReg(UC_ARM_REG_LR, lr) ||
+            !self.readReg(UC_ARM_REG_R0, index))
+            return;
+        if ((lr & ~1u) != self.autoGoldBase_ + 0x208f4u) return;
+        self.writeReg(UC_ARM_REG_R0,
+                      static_cast<int>(index) == self.autoGoldTarget_
+                          ? 1u : 0u);
+        self.writeReg(UC_ARM_REG_PC, lr);
+    } else if (offset == 0x209e4u) {
+        // Sem cauda de NPC/ataque na coleta automatica.
+        self.writeReg(UC_ARM_REG_PC,
+                      (self.autoGoldBase_ + 0x2019cu) | 1u);
+    } else if (offset == 0x208d2u) {
+        // Sem efeito colateral de auto-target.
+        self.writeReg(UC_ARM_REG_PC,
+                      (self.autoGoldBase_ + 0x208e2u) | 1u);
+    }
+}
+
+bool ArmImportRuntime::collectAutoGold(
+    uint32_t frameNumber, std::string &error) {
+    if (!autoGoldPress_ || frameNumber % 4 != 0) return true;
+    // Gameplay de verdade, igual ao PC: canvas atual e o
+    // GameCanvas, modo 0 e Game+0x4866 zerado (pausa/menus/
+    // transicoes suspendem).
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    if (!readBytes(autoGoldBase_ + 0x44240u, &canvasPtr, 4) ||
+        !readBytes(canvasPtr, &canvas, 4) ||
+        canvas != autoGoldCanvas_ ||
+        !readBytes(autoGoldGame_ + 0x4854u, &mode, 2) || mode != 0 ||
+        !readBytes(autoGoldGame_ + 0x4866u, &busy, 2) || busy != 0)
+        return true;
+    std::array<destinia_autogold::DropInfo, 20> drops{};
+    for (int i = 0; i < 20; ++i) {
+        int8_t active = 0;
+        uint16_t type = 0, id = 0;
+        const uint32_t record =
+            autoGoldGame_ + 0x3e90u + static_cast<uint32_t>(i) * 60u;
+        if (!readBytes(autoGoldGame_ + 0x3e76u +
+                           static_cast<uint32_t>(i),
+                       &active, 1) ||
+            !readBytes(record + 48u, &type, 2) ||
+            !readBytes(record + 50u, &id, 2))
+            return true;
+        drops[static_cast<size_t>(i)] = {active > 0, type, id};
+    }
+    const int target = destinia_autogold::pickTarget(
+        frameNumber, drops, autoGoldRetryAfter_,
+        autoGoldLastTarget_);
+    if (target < 0) return true;
+    autoGoldLastTarget_ = target;
+    autoGoldTarget_ = target;
+    lastError_.clear();
+    bool configured =
+        writeReg(UC_ARM_REG_R0, 6) &&
+        writeReg(UC_ARM_REG_R1, 0) &&
+        writeReg(UC_ARM_REG_R2, 0) &&
+        writeReg(UC_ARM_REG_R3, 0) &&
+        writeReg(UC_ARM_REG_SP, 0x7f01ffc0) &&
+        writeReg(UC_ARM_REG_LR, kReturn);
+    uc_err e = UC_ERR_OK;
+    if (configured)
+        e = uc_emu_start(uc_, autoGoldPress_, kReturn, 5000000, 0);
+    autoGoldTarget_ = -1;
+    if (!configured) {
+        error = "Autoloot: nao inicializou registradores ARM32";
+        return false;
+    }
+    if (!lastError_.empty()) {
+        error = "Autoloot: " + lastError_;
+        return false;
+    }
+    uint32_t pc = 0;
+    if (e != UC_ERR_OK || !readReg(UC_ARM_REG_PC, pc) || pc != kReturn) {
+        error = std::string("Autoloot: coleta nao retornou (") +
+                uc_strerror(e) + ")";
+        return false;
+    }
+    int8_t activeAfter = 0;
+    if (readBytes(autoGoldGame_ + 0x3e76u +
+                      static_cast<uint32_t>(target),
+                  &activeAfter, 1)) {
+        if (activeAfter > 0)
+            autoGoldRetryAfter_[static_cast<size_t>(target)] =
+                frameNumber + 32u;
+        else {
+            autoGoldRetryAfter_[static_cast<size_t>(target)] = 0;
+            ++autoGoldCollections_;
+        }
+    }
+    return true;
+}
+
 bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,
                                      int32_t &mapTilesW,
                                      int32_t &mapTilesH) {
@@ -3174,6 +3324,9 @@ bool ArmImportRuntime::runGameFrame(
         screenArray_=nextArray_++;
         arrays_[screenArray_].assign(kFrameBytes,0);
     }
+    // Build 62: autoloot de ouro antes do quadro, igual ao PC
+    // (collect antes do jniRun, um alvo a cada 4 quadros).
+    if (!collectAutoGold(frameNumber, error)) return false;
     lastError_.clear();
     if (!writeReg(UC_ARM_REG_R0,0x40000000) ||
         !writeReg(UC_ARM_REG_R1,0x10) ||

@@ -2,6 +2,7 @@
 #include <unicorn/unicorn.h>
 #include "destinia_region_perf.h"
 #include "destinia_slow_profile.h"
+#include "destinia_autogold.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -48,6 +49,15 @@ public:
     void setScreenWidth(uint32_t width);
     uint32_t screenWidth() const { return screenWidth_; }
     bool enableWideViewport(uint32_t imageBase, std::string &error);
+    // Build 62: coleta automatica de ouro do chao (autoloot do PC,
+    // common/loot_qol_runtime.h) com raio maximo: qualquer ouro
+    // carregado no mapa, um alvo a cada 4 quadros pelo caminho
+    // original GameCanvas_mKeyPressed(6) com guardas. Enderecos
+    // resolvidos pelos simbolos Game/GameCanvas/mKeyPressed.
+    bool enableAutoGold(uint32_t imageBase, uint32_t gameAddress,
+                        uint32_t canvasAddress, uint32_t pressAddress,
+                        std::string &error);
+    uint64_t autoGoldCollections() const { return autoGoldCollections_; }
     uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
@@ -170,6 +180,8 @@ private:
     static void onFastDrawClip(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastInflate(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastCloseup(uc_engine *, uint64_t, uint32_t, void *);
+    static void onAutoGoldGuard(uc_engine *, uint64_t, uint32_t, void *);
+    bool collectAutoGold(uint32_t frameNumber, std::string &error);
     static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapEdge(uc_engine *, uint64_t, uint32_t, void *);
     static void onWideMapClear(uc_engine *, uint64_t, uint32_t, void *);
@@ -360,6 +372,17 @@ private:
     // simbolos conferidos no elf_probe (Game 0x77ee0, curMapData
     // 0x80b18, Map_drawBuff 0x19308, frameBuffer 0x4ef5c).
     uint32_t screenWidth_ = 400;
+    // Build 62: autoloot de ouro. autoGoldTarget_ >= 0 so durante a
+    // chamada sintetica de coleta; as guardas leem esse estado.
+    uint32_t autoGoldBase_ = 0;
+    uint32_t autoGoldGame_ = 0;
+    uint32_t autoGoldCanvas_ = 0;
+    uint32_t autoGoldPress_ = 0;
+    int autoGoldTarget_ = -1;
+    int autoGoldLastTarget_ = -1;
+    std::array<uint64_t, 20> autoGoldRetryAfter_{};
+    std::vector<uc_hook> autoGoldHooks_;
+    uint64_t autoGoldCollections_ = 0;
     uint32_t wideImageBase_ = 0;
     std::vector<uc_hook> wideHooks_;
     uint64_t wideRejects_ = 0;
