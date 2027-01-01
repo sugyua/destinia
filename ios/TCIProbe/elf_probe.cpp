@@ -736,7 +736,13 @@ static int destinia_probe_impl(
                     "ARM32_DIRECT_HEAP fill=%llu sprite=%llu\n",
                     static_cast<unsigned long long>(counts.first),
                     static_cast<unsigned long long>(counts.second));
-                if (nativeSpriteEnabled && counts.second==0)
+                // Build 53: com o drawClip inteiro nativo, a coluna
+                // de sprite antiga nao dispara mais p/ essas
+                // chamadas; as chamadas do drawClip sao a prova de
+                // aceleracao no heap direto.
+                if (nativeSpriteEnabled && counts.second==0 &&
+                    !(nativeDrawClipEnabled &&
+                      runtime->nativeDrawClipCalls()>0))
                     throw std::runtime_error(
                         "Direct guest heap nao acelerou nenhum sprite");
             }
