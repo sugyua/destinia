@@ -43,6 +43,10 @@ public:
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
     bool enableNativeSimpleClipRow(uint32_t imageBase, std::string &error);
+    // Build 59: Grp_drawSimpleClipWImageP inteiro (clip + modos
+    // 6/7/10 + copia opaca); a linha antiga segue como fallback
+    // interno quando o hook inteiro nao cobre a chamada.
+    bool enableNativeSimpleClip(uint32_t imageBase, std::string &error);
     bool enableNativePxlMultiply(uint32_t imageBase, std::string &error);
     bool enableNativeAlpha16(uint32_t imageBase, std::string &error);
     bool enableNativeAlphaRow(uint32_t imageBase, std::string &error);
@@ -137,6 +141,10 @@ public:
     }
     uint64_t nativeDodgeRows() const { return nativeDodgeRows_; }
     uint64_t nativeSimpleClipRows() const { return nativeSimpleClipRows_; }
+    uint64_t nativeSimpleClipCalls() const { return nativeSimpleClipCalls_; }
+    uint64_t nativeSimpleClipFallbacks() const {
+        return nativeSimpleClipFallbacks_;
+    }
     uint64_t nativePxlMultiplyCalls() const { return nativePxlMultiplyCalls_; }
     uint64_t nativeBrightScreenCalls() const { return nativeBrightScreenCalls_; }
     uint64_t nativeDarkScreenCalls() const { return nativeDarkScreenCalls_; }
@@ -156,6 +164,7 @@ private:
     static void onFastSpriteColumn(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastDodgeRow(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastSimpleClipRow(uc_engine *, uint64_t, uint32_t, void *);
+    static void onFastSimpleClip(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastPxlMultiply(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastAlpha16(uc_engine *, uint64_t, uint32_t, void *);
     static void onFastAlphaRow(uc_engine *, uint64_t, uint32_t, void *);
@@ -262,6 +271,11 @@ private:
     uc_hook fastSpriteHook_ = 0;
     uc_hook fastDodgeHook_ = 0;
     uc_hook fastSimpleClipHook_ = 0;
+    uc_hook fastSimpleClipWholeHook_ = 0;
+    uint64_t nativeSimpleClipCalls_ = 0;
+    uint64_t nativeSimpleClipFallbacks_ = 0;
+    std::vector<uint8_t> simpleClipIndices_;
+    std::vector<uint16_t> simpleClipRegion_;
     uc_hook fastPxlMultiplyHook_ = 0;
     uc_hook fastAlphaHook_ = 0;
     uc_hook fastAlpha16Hook_ = 0;

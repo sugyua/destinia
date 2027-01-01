@@ -97,6 +97,12 @@ jobs:
           clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_drawclip_test.cpp -o /tmp/destinia-drawclip-test
           /tmp/destinia-drawclip-test
 
+      - name: SimpleClip logic differential test
+        run: |
+          set -eux
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_simpleclip_test.cpp -o /tmp/destinia-simpleclip-test
+          /tmp/destinia-simpleclip-test
+
       - name: Inflate logic differential test (assets ZCP reais)
         run: |
           set -eux

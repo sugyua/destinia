@@ -246,6 +246,27 @@ jobs:
           grep -Eq 'ARM32_NATIVE_DRAWCLIP calls=[1-9]' /tmp/drawclip-native.log
           echo "Grp_drawClipWImageP inteiro: 50/50 quadros identicos ao original"
 
+      - name: SimpleClip nativo inteiro igual ao original (hash de quadros)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_simpleclip_test.cpp -o /tmp/destinia-simpleclip-test
+          /tmp/destinia-simpleclip-test
+          DESTINIA_HASH_FRAMES=1 DESTINIA_PROBE_FRAMES=50 \
+            /tmp/destinia_probe_host_test game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/simpleclip-base.log
+          cp /tmp/destinia-frame.ppm /tmp/simpleclip-baseline.ppm
+          DESTINIA_HASH_FRAMES=1 DESTINIA_FAST_SIMPLECLIP=1 DESTINIA_PROBE_FRAMES=50 \
+            /tmp/destinia_probe_host_test game/lib/armeabi/libdestinia_jni.so \
+            2> /tmp/simpleclip-native.log
+          cmp /tmp/simpleclip-baseline.ppm /tmp/destinia-frame.ppm
+          grep '^ARM32_FRAME_HASH' /tmp/simpleclip-base.log > /tmp/simpleclip-hashes-base.txt
+          grep '^ARM32_FRAME_HASH' /tmp/simpleclip-native.log > /tmp/simpleclip-hashes-native.txt
+          test "$(wc -l < /tmp/simpleclip-hashes-base.txt)" -eq 50
+          cmp /tmp/simpleclip-hashes-base.txt /tmp/simpleclip-hashes-native.txt
+          grep 'ARM32_NATIVE_SIMPLECLIP' /tmp/simpleclip-native.log
+          grep -Eq 'ARM32_NATIVE_SIMPLECLIP rows=[0-9]+ calls=[1-9]' /tmp/simpleclip-native.log
+          echo "Grp_drawSimpleClipWImageP inteiro: 50/50 quadros identicos ao original"
+
       - name: Inflate nativo igual ao original (assets ZCP + hash de quadros)
         run: |
           set -euo pipefail
@@ -663,9 +684,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.58</string>
+            <string>0.5.7.59</string>
             <key>CFBundleVersion</key>
-            <string>58</string>
+            <string>59</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>
