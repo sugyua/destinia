@@ -10,9 +10,12 @@
 #include "destinia_single_mode.h"
 #include "stall_watchdog.h"
 #include "portuguese_text.h"
+#include "destinia_save_backup.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <ctime>
+#include <map>
 #include <cctype>
 #include <climits>
 #include <cstdio>
@@ -23,6 +26,9 @@
 #include <iterator>
 #include <set>
 #include <vector>
+#if defined(__APPLE__) || defined(__linux__)
+#include <unistd.h>
+#endif
 
 namespace destinia {
 namespace {
@@ -1367,6 +1373,702 @@ void ArmImportRuntime::paintTeleportHud(
     destinia_teleport::paintNotice(
         frameBuffer.data(), frameBuffer.size(),
         static_cast<int>(screenWidth_), 240, teleportNotice_);
+}
+
+
+// Build 69: bau compartilhado entre personagens (48 slots), regra do
+// PC (common/shared_stash*.h da 0.17.4: 2 paginas de 24, acessivel a
+// qualquer momento, sidecar shared-stash-v1.txt atomico sem tocar o
+// save binario, cor de raridade). No iOS a transferencia e uma
+// transacao na fila do jogo, com a tela BAU aberta e o jogo pausado:
+//
+//   1. snapshot do save pelo sistema da build 64 (label
+//      antes-do-bau) antes da 1a transferencia da sessao, e copia
+//      .bak do sidecar antes de cada escrita dele;
+//   2. estado relido na hora e item exato conferido (kind/id/qty +
+//      20 bytes do equipamento); equipado, bau cheio, mochila cheia
+//      e item ambiguo nao transferem;
+//   3. DEPOSITO grava o bau (atomico, com checksum) ANTES de tirar
+//      da bolsa; depois compacta a bolsa, desativa o pool, confere
+//      a memoria e chama o GameCanvas_SaveGame original (o save
+//      seguro da Fase 3 publica). Falha em qualquer passo: rollback
+//      da memoria e do sidecar. Se o app morrer entre o sidecar e o
+//      save, o item duplica — nunca some.
+//   4. RETIRADA poe na bolsa (pool livre recebe os 20 bytes crus,
+//      consumivel funde na pilha igual ou registro novo na bolsa de
+//      origem), confere, SaveGame original, e SO DEPOIS tira do bau
+//      e regrava o sidecar. Se o app morrer entre o save e o
+//      sidecar, duplica — nunca some.
+//
+// O equipamento guardado e sem perda (20 bytes crus do pool), entao
+// retirar em outro personagem devolve o item identico. Nada aqui
+// roda no caminho do quadro: estado/transferencia so acontecem com
+// a tela aberta, entre quadros, igual ao teleporte da 67.
+namespace {
+constexpr uint32_t kStashBagsOffset = 0x433cu;
+constexpr uint32_t kStashBagStep = 0x92u;
+constexpr uint32_t kStashPoolFlags = 0x2e0cu;
+constexpr uint32_t kStashPoolData = 0x2ed6u;
+constexpr uint32_t kStashEquipped = 0x4584u;
+
+std::string stashItemName(const std::vector<uint8_t> &table, int id) {
+    if (table.size() != 158u * 166u || id < 0 || id >= 158) return "";
+    const size_t at = static_cast<size_t>(id) * 166u + 14u;
+    std::string name;
+    for (size_t i = 0; i < 32 && at + i < table.size(); ++i) {
+        const char c = static_cast<char>(table[at + i]);
+        if (c == '\0') break;
+        if (c >= 'a' && c <= 'z')
+            name += static_cast<char>(c - 'a' + 'A');
+        else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                 c == ' ' || c == '-' || c == '/' || c == '(' ||
+                 c == ')' || c == '+' || c == '.')
+            name += c;
+        else
+            name += ' ';
+    }
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    while (!name.empty() && name.front() == ' ') name.erase(name.begin());
+    return name;
+}
+} // namespace
+
+bool ArmImportRuntime::enableStash(uint32_t imageBase,
+                                   uint32_t gameAddress,
+                                   uint32_t canvasAddress,
+                                   uint32_t saveGameAddress,
+                                   std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress) {
+        error = "Bau: simbolos Game/GameCanvas ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Bau: layout ARM incompativel (Game)";
+        return false;
+    }
+    stashBase_ = imageBase;
+    stashGame_ = gameAddress;
+    stashCanvas_ = canvasAddress;
+    // GameCanvas_SaveGame ausente nao derruba o jogo: o bau fica
+    // indisponivel e a tela avisa (sem SaveGame nao ha transacao
+    // segura, entao nao transfere nada).
+    stashSaveGame_ = saveGameAddress;
+    return true;
+}
+
+std::filesystem::path ArmImportRuntime::stashSaveDir() const {
+    const char *home = std::getenv("HOME");
+    if (!home || !*home) return {};
+    return std::filesystem::path(home) / "Documents" / "Destinia";
+}
+
+bool ArmImportRuntime::stashGate(std::string &reason, uint16_t &slot) {
+    slot = 0;
+    if (!stashGame_ || !stashSaveGame_) {
+        reason = "BAU INDISPONIVEL NESTA BUILD";
+        return false;
+    }
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    if (!readBytes(stashBase_ + 0x44240u, &canvasPtr, 4) ||
+        !readBytes(canvasPtr, &canvas, 4) || canvas != stashCanvas_ ||
+        !readBytes(stashGame_ + 0x4854u, &mode, 2) || mode != 0 ||
+        !readBytes(stashGame_ + 0x4866u, &busy, 2) || busy != 0) {
+        reason = "ABRA O BAU DURANTE O JOGO";
+        return false;
+    }
+    int16_t curHp = 0;
+    if (!readBytes(stashGame_ + 0x48f4u, &curHp, 2) || curHp <= 0) {
+        reason = "PERSONAGEM MORTO";
+        return false;
+    }
+    if (!readBytes(stashGame_ + 0x4886u, &slot, 2) || slot > 9) {
+        reason = "PERSONAGEM NAO CARREGADO";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::stashReadBags(destinia_stash::State &state,
+                                     std::string &error) {
+    using namespace destinia_stash;
+    std::set<int> equippedPools;
+    for (int worn = 0; worn < 6; ++worn) {
+        uint32_t pointer = 0;
+        if (!readBytes(stashGame_ + kStashEquipped + 4u * worn,
+                       &pointer, 4))
+            continue;
+        const uint32_t poolBase = stashGame_ + kStashPoolData;
+        if (pointer >= poolBase &&
+            pointer < poolBase + kPoolSize * 20u &&
+            (pointer - poolBase) % 20u == 0)
+            equippedPools.insert(
+                static_cast<int>((pointer - poolBase) / 20u));
+    }
+    std::map<int, int> poolRefs;
+    struct Raw { int bag, slot, kind, id, qty; };
+    std::vector<Raw> raw;
+    for (int bag = 0; bag < kBags; ++bag) {
+        const uint32_t base =
+            stashGame_ + kStashBagsOffset + bag * kStashBagStep;
+        uint16_t count = 0;
+        if (!readBytes(base, &count, 2) || count > kBagSlots) {
+            error = "MOCHILA ILEGIVEL";
+            return false;
+        }
+        for (int slot = 0; slot < count; ++slot) {
+            uint16_t kind = 0, id = 0, qty = 0;
+            const uint32_t record = base + 2u + 6u * slot;
+            if (!readBytes(record, &kind, 2) ||
+                !readBytes(record + 2u, &id, 2) ||
+                !readBytes(record + 4u, &qty, 2)) {
+                error = "MOCHILA ILEGIVEL";
+                return false;
+            }
+            if (qty == 0) continue; // registro morto, igual ao PC
+            raw.push_back({bag, slot, kind, id, qty});
+            if (kind == 0) ++poolRefs[id];
+        }
+    }
+    loadPotionTable();
+    for (const Raw &r : raw) {
+        Item item;
+        item.kind = r.kind;
+        item.id = r.id;
+        item.qty = r.qty;
+        item.bag = r.bag;
+        if (r.kind == 0) {
+            item.qty = 1;
+            uint8_t active = 0;
+            if (r.id >= kPoolSize ||
+                !readBytes(stashGame_ + kStashPoolFlags + r.id, &active,
+                           1) ||
+                active == 0 ||
+                !readBytes(stashGame_ + kStashPoolData + 20u * r.id,
+                           item.equip.data(), item.equip.size())) {
+                item.blocked = true;
+                item.blockedReason = "EQUIPAMENTO ILEGIVEL";
+            } else {
+                const int header =
+                    item.equip[0] | (item.equip[1] << 8);
+                item.level = header & 0x1f;
+                item.type = (header >> 5) & 7;
+                item.rank = (header >> 8) & 7;
+                if (item.rank > 4) {
+                    item.blocked = true;
+                    item.blockedReason = "RARIDADE DESCONHECIDA";
+                }
+            }
+            item.equipped = equippedPools.count(r.id) != 0;
+            if (poolRefs[r.id] > 1) {
+                item.blocked = true;
+                item.blockedReason = "ITEM AMBIGUO NA MOCHILA";
+            }
+            if (r.qty != 1) {
+                item.blocked = true;
+                item.blockedReason = "EQUIPAMENTO AMBIGUO";
+            }
+        } else if (r.kind == 1) {
+            item.name = stashItemName(potionTable_, r.id);
+            if (r.id >= kItemTable) {
+                item.blocked = true;
+                item.blockedReason = "ITEM DESCONHECIDO";
+            }
+        } else {
+            item.blocked = true;
+            item.blockedReason = "TIPO DESCONHECIDO";
+        }
+        state.bagItems.push_back(item);
+    }
+    return true;
+}
+
+bool ArmImportRuntime::stashLoadFile(
+    std::vector<destinia_stash::Item> &items, std::string &error) {
+    items.clear();
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    const auto path = dir / "shared-stash-v1.txt";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return true; // bau vazio
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        error = "ARQUIVO DO BAU INVALIDO";
+        return false;
+    }
+    const uint64_t size =
+        static_cast<uint64_t>(std::filesystem::file_size(path, ec));
+    if (ec || size > 64u * 1024u) {
+        error = "ARQUIVO DO BAU INVALIDO";
+        return false;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        error = "NAO DEU P/ LER O BAU";
+        return false;
+    }
+    const std::string text{std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>()};
+    std::string parseError;
+    if (!destinia_stash::parse(text, items, parseError)) {
+        // Nunca apaga nem "conserta" sozinho: bau indisponivel e o
+        // arquivo fica intacto p/ o Marcio/backup resolver.
+        error = "BAU ILEGIVEL: " + parseError;
+        items.clear();
+        return false;
+    }
+    loadPotionTable();
+    for (auto &item : items)
+        if (item.kind == 1) item.name = stashItemName(potionTable_, item.id);
+    return true;
+}
+
+bool ArmImportRuntime::stashWriteFile(
+    const std::vector<destinia_stash::Item> &items,
+    std::string &error) {
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto path = dir / "shared-stash-v1.txt";
+    // .bak do estado anterior antes de cada escrita.
+    if (std::filesystem::is_regular_file(path, ec)) {
+        std::filesystem::copy_file(
+            path, dir / "shared-stash-v1.txt.bak",
+            std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            error = "NAO DEU P/ GUARDAR COPIA DO BAU";
+            return false;
+        }
+    }
+    const std::string text = destinia_stash::serialize(items);
+    const auto temp = dir / ".destinia-stash-shared-stash-v1.txt.tmp";
+    {
+        std::FILE *file = std::fopen(temp.string().c_str(), "wb");
+        if (!file) {
+            error = "NAO DEU P/ GRAVAR O BAU";
+            return false;
+        }
+        const bool wrote =
+            std::fwrite(text.data(), 1, text.size(), file) == text.size();
+        const bool flushed = std::fflush(file) == 0;
+#if defined(__APPLE__) || defined(__linux__)
+        const bool synced = flushed && ::fsync(::fileno(file)) == 0;
+#else
+        const bool synced = flushed;
+#endif
+        const bool closed = std::fclose(file) == 0;
+        if (!wrote || !synced || !closed) {
+            std::filesystem::remove(temp, ec);
+            error = "NAO DEU P/ GRAVAR O BAU";
+            return false;
+        }
+    }
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        std::filesystem::remove(temp, ec);
+        error = "NAO DEU P/ PUBLICAR O BAU";
+        return false;
+    }
+    // Confere relendo: o que ficou no disco e o que a tela vai ver.
+    std::vector<destinia_stash::Item> check;
+    std::string checkError;
+    if (!stashLoadFile(check, checkError) ||
+        check.size() != items.size()) {
+        error = "BAU GRAVADO NAO CONFERE";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::stashSnapshotBefore(std::string &error) {
+    if (stashSnapshotDone_) return true;
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(__APPLE__) || defined(__linux__)
+    localtime_r(&now, &local);
+#else
+    local = *std::localtime(&now);
+#endif
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d",
+                  local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                  local.tm_hour, local.tm_min, local.tm_sec);
+    std::filesystem::path outPath;
+    std::string snapshotError;
+    if (!destinia::savebackup::createSnapshot(
+            dir, stamp, "antes-do-bau",
+            static_cast<int64_t>(now), 69, outPath, snapshotError)) {
+        error = "BACKUP ANTES DO BAU FALHOU: " + snapshotError;
+        return false;
+    }
+    stashSnapshotDone_ = true;
+    return true;
+}
+
+destinia_stash::State ArmImportRuntime::stashState() {
+    using namespace destinia_stash;
+    State state;
+    std::string reason;
+    uint16_t slot = 0;
+    if (!stashGate(reason, slot)) {
+        state.reason = reason;
+        return state;
+    }
+    std::string error;
+    if (!stashReadBags(state, error)) {
+        state.reason = error;
+        return state;
+    }
+    if (!stashLoadFile(state.stashItems, error)) {
+        state.reason = error;
+        state.stashItems.clear();
+        return state;
+    }
+    // Retirada bloqueada quando nao ha onde por: equipamento precisa
+    // de pool livre + vaga na bolsa de origem; consumivel funde em
+    // pilha igual ou precisa de vaga na bolsa de origem.
+    int bagCounts[kBags] = {0, 0, 0, 0};
+    for (int bag = 0; bag < kBags; ++bag) {
+        uint16_t count = 0;
+        if (readBytes(stashGame_ + kStashBagsOffset + bag * kStashBagStep,
+                      &count, 2) &&
+            count <= kBagSlots)
+            bagCounts[bag] = count;
+    }
+    int freePools = 0;
+    for (int pool = 0; pool < kPoolSize; ++pool) {
+        uint8_t active = 0;
+        if (readBytes(stashGame_ + kStashPoolFlags + pool, &active, 1) &&
+            active == 0)
+            ++freePools;
+    }
+    for (auto &item : state.stashItems) {
+        if (item.kind == 0) {
+            if (freePools == 0) {
+                item.blocked = true;
+                item.blockedReason = "SEM ESPACO P/ EQUIPAMENTO";
+            } else if (bagCounts[item.bag] >= kBagSlots) {
+                item.blocked = true;
+                item.blockedReason = "MOCHILA CHEIA";
+            }
+        } else {
+            bool merges = false;
+            for (const auto &held : state.bagItems)
+                if (held.kind == 1 && held.id == item.id &&
+                    held.qty + item.qty <= 0xffff)
+                    merges = true;
+            if (!merges && bagCounts[item.bag] >= kBagSlots) {
+                item.blocked = true;
+                item.blockedReason = "MOCHILA CHEIA";
+            }
+        }
+    }
+    state.available = true;
+    return state;
+}
+
+bool ArmImportRuntime::stashTransfer(bool deposit, int index,
+                                     std::string &message) {
+    using namespace destinia_stash;
+    State state = stashState();
+    if (!state.available) {
+        message = state.reason.empty() ? "BAU INDISPONIVEL" : state.reason;
+        return false;
+    }
+    const char *blocked = deposit ? canDeposit(state, index)
+                                  : canWithdraw(state, index);
+    if (blocked) {
+        message = blocked;
+        return false;
+    }
+    std::string error;
+    if (!stashSnapshotBefore(error)) {
+        message = error;
+        return false;
+    }
+    uint16_t slot = 0;
+    std::string reason;
+    if (!stashGate(reason, slot)) {
+        message = reason;
+        return false;
+    }
+    // Foto da memoria p/ rollback: bolsas + flags/pool de
+    // equipamentos. So estas regioes sao tocadas.
+    const uint32_t bagsAt = stashGame_ + kStashBagsOffset;
+    const uint32_t poolAt = stashGame_ + kStashPoolFlags;
+    const size_t bagsBytes = kBags * kStashBagStep;
+    const size_t poolBytes =
+        (kStashPoolData - kStashPoolFlags) + kPoolSize * 20u;
+    std::vector<uint8_t> bagsBefore(bagsBytes), poolBefore(poolBytes);
+    if (!readBytes(bagsAt, bagsBefore.data(),
+                   static_cast<uint32_t>(bagsBytes)) ||
+        !readBytes(poolAt, poolBefore.data(),
+                   static_cast<uint32_t>(poolBytes))) {
+        message = "MOCHILA ILEGIVEL";
+        return false;
+    }
+    auto rollbackMemory = [&]() {
+        writeBytes(bagsAt, bagsBefore.data(),
+                   static_cast<uint32_t>(bagsBytes));
+        writeBytes(poolAt, poolBefore.data(),
+                   static_cast<uint32_t>(poolBytes));
+    };
+    // Assinatura dos saves vivos p/ conferir que o SaveGame gravou.
+    auto saveSignature = [this]() {
+        std::string signature;
+        const auto dir = stashSaveDir();
+        std::error_code ec;
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec))
+            return signature;
+        std::vector<std::filesystem::path> paths;
+        for (const auto &entry :
+             std::filesystem::directory_iterator(dir, ec))
+            paths.push_back(entry.path());
+        std::sort(paths.begin(), paths.end());
+        for (const auto &path : paths) {
+            const std::string name = path.filename().string();
+            if (name != "msave.dat" &&
+                !(name.rfind("save", 0) == 0 &&
+                  name.size() > 8 &&
+                  name.compare(name.size() - 4, 4, ".dat") == 0))
+                continue;
+            const auto mtime =
+                std::filesystem::last_write_time(path, ec);
+            signature += name + ":" +
+                         std::to_string(static_cast<uint64_t>(
+                             std::filesystem::file_size(path, ec))) +
+                         ":" +
+                         std::to_string(
+                             static_cast<int64_t>(
+                                 mtime.time_since_epoch().count())) +
+                         ";";
+        }
+        return signature;
+    };
+    auto runSaveGame = [&]() {
+        const std::string before = saveSignature();
+        uint32_t ignored = 0;
+        if (!invokeArm(stashSaveGame_, slot, 0, 0, ignored))
+            return false;
+        return saveSignature() != before;
+    };
+
+    const Item item = deposit
+                          ? state.bagItems[static_cast<size_t>(index)]
+                          : state.stashItems[static_cast<size_t>(index)];
+    const std::vector<Item> stashBefore = state.stashItems;
+
+    if (deposit) {
+        std::vector<Item> next = stashBefore;
+        Item stored = item;
+        stored.equipped = false;
+        stored.blocked = false;
+        stored.blockedReason.clear();
+        stored.name.clear();
+        next.push_back(stored);
+        // 1) Bau gravado antes de tirar da bolsa.
+        if (!stashWriteFile(next, error)) {
+            message = error;
+            return false;
+        }
+        auto failDeposit = [&](const char *why) {
+            rollbackMemory();
+            std::string ignored;
+            stashWriteFile(stashBefore, ignored);
+            message = why;
+            return false;
+        };
+        // 2) Tira da bolsa: acha o registro exato, compacta, conta-1.
+        bool removed = false;
+        for (int bag = 0; bag < kBags && !removed; ++bag) {
+            if (bag != item.bag) continue;
+            const uint32_t base = bagsAt + bag * kStashBagStep;
+            uint16_t count = 0;
+            if (!readBytes(base, &count, 2) || count > kBagSlots)
+                return failDeposit("MOCHILA ILEGIVEL");
+            for (int at = 0; at < count; ++at) {
+                uint16_t kind = 0, id = 0, qty = 0;
+                const uint32_t record = base + 2u + 6u * at;
+                if (!readBytes(record, &kind, 2) ||
+                    !readBytes(record + 2u, &id, 2) ||
+                    !readBytes(record + 4u, &qty, 2))
+                    return failDeposit("MOCHILA ILEGIVEL");
+                if (kind != item.kind || id != item.id ||
+                    qty != static_cast<uint16_t>(item.qty))
+                    continue;
+                if (item.kind == 0) {
+                    std::array<uint8_t, 20> bytes{};
+                    if (!readBytes(stashGame_ + kStashPoolData +
+                                       20u * id,
+                                   bytes.data(), bytes.size()) ||
+                        bytes != item.equip)
+                        return failDeposit("ITEM MUDOU - REABRA O BAU");
+                }
+                for (int move = at; move + 1 < count; ++move) {
+                    std::array<uint8_t, 6> nextRecord{};
+                    if (!readBytes(base + 2u + 6u * (move + 1),
+                                   nextRecord.data(),
+                                   nextRecord.size()) ||
+                        !writeBytes(base + 2u + 6u * move,
+                                    nextRecord.data(),
+                                    nextRecord.size()))
+                        return failDeposit("FALHA AO TIRAR DA MOCHILA");
+                }
+                const std::array<uint8_t, 6> zero{};
+                const uint16_t newCount =
+                    static_cast<uint16_t>(count - 1);
+                if (!writeBytes(base + 2u + 6u * (count - 1),
+                                zero.data(), zero.size()) ||
+                    !writeBytes(base, &newCount, 2))
+                    return failDeposit("FALHA AO TIRAR DA MOCHILA");
+                removed = true;
+                break;
+            }
+        }
+        if (!removed) return failDeposit("ITEM MUDOU - REABRA O BAU");
+        // 3) Equipamento: desativa o pool (bytes ficam, flag sai).
+        if (item.kind == 0) {
+            const uint8_t inactive = 0;
+            if (!writeBytes(stashGame_ + kStashPoolFlags + item.id,
+                            &inactive, 1))
+                return failDeposit("FALHA AO GUARDAR EQUIPAMENTO");
+        }
+        // 4) Save original grava a bolsa sem o item.
+        if (!runSaveGame())
+            return failDeposit("SAVE NAO GRAVOU - NADA MUDOU");
+        ++stashTransfers_;
+        message = "GUARDADO NO BAU: " + displayLine(item);
+        return true;
+    }
+
+    // Retirada: 1) poe na bolsa, 2) SaveGame, 3) tira do bau.
+    bool placed = false;
+    if (item.kind == 0) {
+        int freePool = -1;
+        for (int pool = 0; pool < kPoolSize; ++pool) {
+            uint8_t active = 0;
+            if (readBytes(stashGame_ + kStashPoolFlags + pool, &active,
+                          1) &&
+                active == 0) {
+                freePool = pool;
+                break;
+            }
+        }
+        const uint32_t base = bagsAt + item.bag * kStashBagStep;
+        uint16_t count = 0;
+        if (freePool < 0 || !readBytes(base, &count, 2) ||
+            count >= kBagSlots) {
+            message = "MOCHILA CHEIA";
+            return false;
+        }
+        const uint16_t record[3] = {
+            0, static_cast<uint16_t>(freePool), 1};
+        const uint8_t active = 1;
+        const uint16_t newCount = static_cast<uint16_t>(count + 1);
+        if (!writeBytes(stashGame_ + kStashPoolData + 20u * freePool,
+                        item.equip.data(), item.equip.size()) ||
+            !writeBytes(stashGame_ + kStashPoolFlags + freePool,
+                        &active, 1) ||
+            !writeBytes(base + 2u + 6u * count, record, sizeof(record)) ||
+            !writeBytes(base, &newCount, 2)) {
+            rollbackMemory();
+            message = "FALHA AO RETIRAR DO BAU";
+            return false;
+        }
+        placed = true;
+    } else {
+        // Funde na pilha igual (mesma bolsa primeiro), senao registro
+        // novo na bolsa de origem.
+        for (int pass = 0; pass < 2 && !placed; ++pass) {
+            for (int bag = 0; bag < kBags && !placed; ++bag) {
+                if ((pass == 0) != (bag == item.bag)) continue;
+                const uint32_t base = bagsAt + bag * kStashBagStep;
+                uint16_t count = 0;
+                if (!readBytes(base, &count, 2) || count > kBagSlots) {
+                    rollbackMemory();
+                    message = "MOCHILA ILEGIVEL";
+                    return false;
+                }
+                for (int at = 0; at < count; ++at) {
+                    uint16_t kind = 0, id = 0, qty = 0;
+                    const uint32_t record = base + 2u + 6u * at;
+                    if (!readBytes(record, &kind, 2) ||
+                        !readBytes(record + 2u, &id, 2) ||
+                        !readBytes(record + 4u, &qty, 2)) {
+                        rollbackMemory();
+                        message = "MOCHILA ILEGIVEL";
+                        return false;
+                    }
+                    if (kind == 1 && id == item.id &&
+                        qty + item.qty <= 0xffff) {
+                        const uint16_t merged =
+                            static_cast<uint16_t>(qty + item.qty);
+                        if (!writeBytes(record + 4u, &merged, 2)) {
+                            rollbackMemory();
+                            message = "FALHA AO RETIRAR DO BAU";
+                            return false;
+                        }
+                        placed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!placed) {
+            const uint32_t base = bagsAt + item.bag * kStashBagStep;
+            uint16_t count = 0;
+            if (!readBytes(base, &count, 2) || count >= kBagSlots) {
+                rollbackMemory();
+                message = "MOCHILA CHEIA";
+                return false;
+            }
+            const uint16_t record[3] = {
+                1, static_cast<uint16_t>(item.id),
+                static_cast<uint16_t>(item.qty)};
+            const uint16_t newCount = static_cast<uint16_t>(count + 1);
+            if (!writeBytes(base + 2u + 6u * count, record,
+                            sizeof(record)) ||
+                !writeBytes(base, &newCount, 2)) {
+                rollbackMemory();
+                message = "FALHA AO RETIRAR DO BAU";
+                return false;
+            }
+            placed = true;
+        }
+    }
+    if (!placed) {
+        rollbackMemory();
+        message = "MOCHILA CHEIA";
+        return false;
+    }
+    if (!runSaveGame()) {
+        rollbackMemory();
+        message = "SAVE NAO GRAVOU - NADA MUDOU";
+        return false;
+    }
+    // Save gravado com o item na bolsa: so agora sai do bau. Se esta
+    // escrita falhar, o item fica nos dois lugares (duplica, nunca
+    // some) e a mensagem diz isso sem desfazer o save.
+    std::vector<Item> next = stashBefore;
+    next.erase(next.begin() + index);
+    if (!stashWriteFile(next, error)) {
+        message = "RETIRADO, MAS O BAU NAO ATUALIZOU: " + error;
+        return false;
+    }
+    ++stashTransfers_;
+    message = "RETIRADO DO BAU: " + displayLine(item);
+    return true;
 }
 
 bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,

@@ -307,6 +307,27 @@ NSArray<NSString *> *DestiniaIconPortal(void) {
     ];
 }
 
+// Bau compartilhado (build 69): tampa abaulada de madeira com
+// ferragens douradas e fechadura, na paleta original.
+NSArray<NSString *> *DestiniaIconChest(void) {
+    return @[
+        @"..............",
+        @"...DDDDDDDD...",
+        @"..DrrrrrrrrD..",
+        @".DrrOrrrrOrrD.",
+        @".DrrrrrrrrrrD.",
+        @"DGGGGGGGGGGGGD",
+        @"DrrrrrGGrrrrrD",
+        @"DrrrrrGYYGrrrD",
+        @"DrrrrrGDDGrrrD",
+        @"DrrrrrGGrrrrrD",
+        @"DrrOrrrrrrOrrD",
+        @"DrrrrrrrrrrrrD",
+        @".DDDDDDDDDDDD.",
+        @"..............",
+    ];
+}
+
 #pragma mark - Caixa com moldura e botao do jogo
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as

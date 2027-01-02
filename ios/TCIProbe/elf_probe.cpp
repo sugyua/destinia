@@ -381,6 +381,34 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha no teleporte: "+runtimeError);
             }
+            // Build 69: bau compartilhado entre personagens (48
+            // slots, regra do PC). Simbolos pelo nome; GameCanvas_
+            // SaveGame ausente desliga so o bau (a tela avisa), sem
+            // ele nao ha transacao segura. Game/GameCanvas
+            // continuam obrigatorios, igual ao teleporte.
+            {
+                std::map<std::string,uint32_t> stashSymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas" ||
+                         image.names[i]=="GameCanvas_SaveGame"))
+                        stashSymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                const auto saveIt=stashSymbols.find("GameCanvas_SaveGame");
+                if (!stashSymbols.count("Game") ||
+                    !stashSymbols.count("GameCanvas") ||
+                    !runtime->enableStash(
+                        static_cast<uint32_t>(base),
+                        stashSymbols["Game"],
+                        stashSymbols["GameCanvas"],
+                        saveIt==stashSymbols.end()?0:saveIt->second,
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha no bau compartilhado: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
@@ -1380,6 +1408,29 @@ extern "C" int destinia_game_teleport_request(int index) {
     if (!activeGame || !activeGame->runtime) return 0;
     activeGame->runtime->requestTeleport(index);
     return 1;
+}
+
+// Build 69: estado do bau p/ a tela BAU (destinia_stash::State via
+// void*, lido na fila do jogo entre quadros). Devolve 1 se leu.
+extern "C" int destinia_game_stash_state(void *outState) {
+    if (!activeGame || !activeGame->runtime || !outState) return 0;
+    *static_cast<destinia_stash::State *>(outState) =
+        activeGame->runtime->stashState();
+    return 1;
+}
+
+// Build 69: transfere item (deposit=1: indice na mochila; 0: indice
+// no bau) na fila do jogo, com backup antes, sidecar atomico e
+// SaveGame original. Mensagem de resultado/erro em message.
+extern "C" int destinia_game_stash_transfer(
+    int deposit, int index, char *message, size_t capacity) {
+    if (!activeGame || !activeGame->runtime || !message || !capacity)
+        return 0;
+    std::string result;
+    const bool ok = activeGame->runtime->stashTransfer(
+        deposit != 0, index, result);
+    std::snprintf(message, capacity, "%s", result.c_str());
+    return ok ? 1 : 0;
 }
 
 extern "C" void destinia_game_close(void) {

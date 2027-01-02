@@ -6,6 +6,7 @@
 #include "destinia_autopotion.h"
 #include "destinia_quest_tracker.h"
 #include "destinia_teleport.h"
+#include "destinia_stash.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -115,6 +116,27 @@ public:
     void teleportState(int &area, int &map, int &gold);
     void requestTeleport(int index) { teleportPending_ = index; }
     uint64_t teleportCount() const { return teleportCount_; }
+    // Build 69: bau compartilhado entre personagens (48 slots, regra
+    // do PC: common/shared_stash*.h), visual Gamevil na tela BAU.
+    // Sidecar shared-stash-v1.txt na pasta do save, escrita atomica
+    // com checksum + .bak, snapshot da build 64 antes da 1a
+    // transferencia da sessao e GameCanvas_SaveGame original depois
+    // de cada transferencia: deposito grava o bau antes de tirar da
+    // bolsa, retirada grava o save antes de tirar do bau — no pior
+    // caso (app morre no meio) duplica, nunca perde item. Simbolo
+    // SaveGame ausente desliga so o bau (tela avisa), nunca o jogo.
+    // Estado/transferencia rodam na fila do jogo, entre quadros,
+    // com a tela aberta e o jogo pausado; nada novo no quadro.
+    bool enableStash(uint32_t imageBase, uint32_t gameAddress,
+                     uint32_t canvasAddress,
+                     uint32_t saveGameAddress, std::string &error);
+    bool stashAvailable() const { return stashSaveGame_ != 0; }
+    destinia_stash::State stashState();
+    // deposit=true: indice na mochila; false: indice no bau.
+    // Devolve true e a mensagem de sucesso, ou false e o motivo
+    // (nada muda quando devolve false: rollback completo).
+    bool stashTransfer(bool deposit, int index, std::string &message);
+    uint64_t stashTransfers() const { return stashTransfers_; }
     uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
@@ -263,6 +285,16 @@ private:
     // pinta o aviso sobre o quadro pronto (poucos pixels).
     void updateTeleport();
     void paintTeleportHud(std::vector<uint8_t> &frameBuffer);
+    // Build 69: leitura/transacao do bau (fila do jogo).
+    bool stashGate(std::string &reason, uint16_t &slot);
+    bool stashReadBags(destinia_stash::State &state,
+                       std::string &error);
+    bool stashLoadFile(std::vector<destinia_stash::Item> &items,
+                       std::string &error);
+    bool stashWriteFile(const std::vector<destinia_stash::Item> &items,
+                        std::string &error);
+    bool stashSnapshotBefore(std::string &error);
+    std::filesystem::path stashSaveDir() const;
     bool invokeArm(uint32_t address, uint32_t a0, uint32_t a1,
                    uint32_t a2, uint32_t &result);
     static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
@@ -499,6 +531,14 @@ private:
     bool teleportGameplay_ = false;
     destinia_teleport::Notice teleportNotice_;
     uint64_t teleportCount_ = 0;
+    // Build 69: bau compartilhado. stashSnapshotDone_ = snapshot da
+    // build 64 ja guardado nesta sessao (antes da 1a transferencia).
+    uint32_t stashBase_ = 0;
+    uint32_t stashGame_ = 0;
+    uint32_t stashCanvas_ = 0;
+    uint32_t stashSaveGame_ = 0;
+    bool stashSnapshotDone_ = false;
+    uint64_t stashTransfers_ = 0;
     std::vector<uint8_t> potionTable_;
     bool potionTableTried_ = false;
     uint32_t wideImageBase_ = 0;

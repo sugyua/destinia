@@ -42,6 +42,8 @@ NSArray<NSString *> *DestiniaIconScroll(void);
 NSArray<NSString *> *DestiniaIconPortal(void);
 // Livro do catalogo/codex (build 68): capa dourada, marcador vermelho.
 NSArray<NSString *> *DestiniaIconBook(void);
+// Bau compartilhado (build 69): madeira, ferragens douradas, fechadura.
+NSArray<NSString *> *DestiniaIconChest(void);
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as
 // janelas de menu do jogo. Sem canto arredondado.

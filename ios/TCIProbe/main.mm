@@ -12,6 +12,7 @@
 #import "DestiniaQuestScreen.h"
 #import "DestiniaTeleportScreen.h"
 #import "DestiniaCatalogScreen.h"
+#import "DestiniaStashScreen.h"
 #import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -50,6 +51,9 @@ extern "C" int destinia_game_set_questtracker(int enabled);
 extern "C" int destinia_game_teleport_state(
     int *area, int *map, int *gold);
 extern "C" int destinia_game_teleport_request(int index);
+extern "C" int destinia_game_stash_state(void *outState);
+extern "C" int destinia_game_stash_transfer(
+    int deposit, int index, char *message, size_t capacity);
 
 static constexpr size_t kHeight=240;
 // Build 60: largura do jogo na proporcao da tela real (altura 240,
@@ -172,6 +176,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^teleportCallback)(void);
 // Build 68: abre catalogo de equipamentos + codex de drops. Mesma fileira.
 @property (nonatomic,copy) void (^catalogCallback)(void);
+// Build 69: abre o bau compartilhado (48 slots). Mesma fileira.
+@property (nonatomic,copy) void (^stashCallback)(void);
 // Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
 // virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
 @property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
@@ -187,6 +193,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,strong) UIButton *questButton;
 @property (nonatomic,strong) UIButton *teleportButton;
 @property (nonatomic,strong) UIButton *catalogButton;
+@property (nonatomic,strong) UIButton *stashButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -263,7 +270,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.catalogButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.catalogButton setTitle:@"CODEX" forState:UIControlStateNormal];
     [self.catalogButton addTarget:self action:@selector(requestCatalog) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton]) {
+    self.stashButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.stashButton setTitle:@"BAU" forState:UIControlStateNormal];
+    [self.stashButton addTarget:self action:@selector(requestStash) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -318,6 +328,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)requestQuest { if (self.questCallback) self.questCallback(); }
 - (void)requestTeleport { if (self.teleportCallback) self.teleportCallback(); }
 - (void)requestCatalog { if (self.catalogCallback) self.catalogCallback(); }
+- (void)requestStash { if (self.stashCallback) self.stashCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     DestiniaCaptureSafeArea(self.view);
@@ -346,13 +357,13 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        UIButton *rowButtons[9]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton};
-        const CGFloat rowWidths[9]={64,64,86,70,58,64,64,64,64};
+        UIButton *rowButtons[10]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton};
+        const CGFloat rowWidths[10]={56,56,78,64,52,58,58,58,58,48};
         const CGFloat rowGap=6;
         CGFloat totalWidth=-rowGap;
-        for (int i=0;i<9;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        for (int i=0;i<10;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
         CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<9;++i) {
+        for (int i=0;i<10;++i) {
             if (rowButtons[i].hidden) continue;
             rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
             x+=rowWidths[i]+rowGap;
@@ -1083,7 +1094,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 // Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton,_controller.stashButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
@@ -1301,6 +1312,52 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         [owner closeNativeScreen:sc];
     };
     [self presentNativeScreen:screen from:from];
+}
+
+// Build 69: bau compartilhado entre personagens (48 slots). O
+// estado e lido na fila do jogo antes de apresentar (jogo pausado
+// com a tela aberta, igual as outras); cada transferencia confirmada
+// roda na fila do jogo (backup antes, sidecar atomico, SaveGame
+// original no runtime) e a tela recebe o estado relido + mensagem,
+// ficando aberta p/ a proxima. Nada novo no caminho do quadro.
+- (void)openStashScreenFrom:(UIViewController *)from {
+    __weak AppDelegate *weakSelf=self;
+    dispatch_async(_gameQueue,^{
+        destinia_stash::State state;
+        destinia_game_stash_state(&state);
+        dispatch_async(dispatch_get_main_queue(),^{
+            AppDelegate *owner=weakSelf;
+            if (!owner) return;
+            DestiniaStashScreen *screen=[DestiniaStashScreen new];
+            __weak DestiniaStashScreen *weakScreen=screen;
+            screen.transferHandler=^(BOOL deposit,int index){
+                AppDelegate *o=weakSelf;
+                if (!o) return;
+                dispatch_async(o->_gameQueue,^{
+                    char message[256]={};
+                    const BOOL ok=destinia_game_stash_transfer(
+                        deposit?1:0,(int)index,
+                        message,sizeof(message))!=0;
+                    destinia_stash::State next;
+                    destinia_game_stash_state(&next);
+                    NSString *text=[NSString
+                        stringWithUTF8String:message];
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        DestiniaStashScreen *sc=weakScreen;
+                        if (sc) [sc applyState:next message:text ok:ok];
+                    });
+                });
+            };
+            screen.closeHandler=^{
+                AppDelegate *o=weakSelf;
+                DestiniaStashScreen *sc=weakScreen;
+                if (!o || !sc) return;
+                [o closeNativeScreen:sc];
+            };
+            [screen applyState:state message:nil ok:YES];
+            [owner presentNativeScreen:screen from:from];
+        });
+    });
 }
 
 // Build 51: ordens da ponte (lista branca em DestiniaBridge). Roda na
@@ -1586,6 +1643,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         AppDelegate *owner=weakSelf;
         if (!owner) return;
         [owner openCatalogScreenFrom:owner->_controller];
+    };
+    _controller.stashCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openStashScreenFrom:owner->_controller];
     };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;
