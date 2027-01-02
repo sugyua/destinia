@@ -14,6 +14,7 @@
 #import "DestiniaCatalogScreen.h"
 #import "DestiniaStashScreen.h"
 #import "DestiniaResetScreen.h"
+#import "DestiniaBountyScreen.h"
 #import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -58,6 +59,9 @@ extern "C" int destinia_game_stash_transfer(
 extern "C" int destinia_game_reset_state(void *outState);
 extern "C" int destinia_game_reset_apply(
     int kind, char *message, size_t capacity);
+extern "C" int destinia_game_bounty_state(void *outState);
+extern "C" int destinia_game_bounty_claim(
+    int index, char *message, size_t capacity);
 
 static constexpr size_t kHeight=240;
 // Build 60: largura do jogo na proporcao da tela real (altura 240,
@@ -184,6 +188,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^stashCallback)(void);
 // Build 70: abre o santuario do poder (reset 5.000 G). Mesma fileira.
 @property (nonatomic,copy) void (^resetCallback)(void);
+// Build 71: abre o mural de contratos (bounties diarias). Mesma fileira.
+@property (nonatomic,copy) void (^bountyCallback)(void);
 // Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
 // virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
 @property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
@@ -201,6 +207,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,strong) UIButton *catalogButton;
 @property (nonatomic,strong) UIButton *stashButton;
 @property (nonatomic,strong) UIButton *resetButton;
+@property (nonatomic,strong) UIButton *bountyButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -283,8 +290,11 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.resetButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.resetButton setTitle:@"RESET" forState:UIControlStateNormal];
     [self.resetButton addTarget:self action:@selector(requestReset) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton]) {
-        button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
+    self.bountyButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.bountyButton setTitle:@"MURAL" forState:UIControlStateNormal];
+    [self.bountyButton addTarget:self action:@selector(requestBounty) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton]) {
+        button.titleLabel.font=[UIFont boldSystemFontOfSize:10];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
         button.layer.cornerRadius=5;
@@ -340,6 +350,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)requestCatalog { if (self.catalogCallback) self.catalogCallback(); }
 - (void)requestStash { if (self.stashCallback) self.stashCallback(); }
 - (void)requestReset { if (self.resetCallback) self.resetCallback(); }
+- (void)requestBounty { if (self.bountyCallback) self.bountyCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     DestiniaCaptureSafeArea(self.view);
@@ -368,15 +379,16 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        // Build 70: 11 botoes, larguras apertadas p/ caber o RESET
-        // sem a fileira crescer (632 contra 640 da build 69).
-        UIButton *rowButtons[11]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton};
-        const CGFloat rowWidths[11]={50,50,66,58,46,52,52,52,52,42,52};
+        // Build 71: 12 botoes (entra o MURAL), larguras e fonte
+        // apertadas p/ a fileira nao crescer (612 contra 632 da
+        // build 70).
+        UIButton *rowButtons[12]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton};
+        const CGFloat rowWidths[12]={44,44,58,50,40,46,46,46,46,36,46,44};
         const CGFloat rowGap=6;
         CGFloat totalWidth=-rowGap;
-        for (int i=0;i<11;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        for (int i=0;i<12;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
         CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<11;++i) {
+        for (int i=0;i<12;++i) {
             if (rowButtons[i].hidden) continue;
             rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
             x+=rowWidths[i]+rowGap;
@@ -1107,7 +1119,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 // Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton,_controller.stashButton,_controller.resetButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton,_controller.stashButton,_controller.resetButton,_controller.bountyButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
@@ -1418,6 +1430,50 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     });
 }
 
+// Build 71: mural de contratos (bounties diarias). Estado lido na
+// fila do jogo antes de apresentar (jogo pausado com a tela aberta,
+// igual as outras); cada resgate confirmado roda na fila do jogo
+// (snapshot antes, sidecar gravado antes do credito, ouro conferido
+// e rollback no runtime) e a tela recebe o estado relido + mensagem.
+- (void)openBountyScreenFrom:(UIViewController *)from {
+    __weak AppDelegate *weakSelf=self;
+    dispatch_async(_gameQueue,^{
+        destinia_bounty::State state;
+        destinia_game_bounty_state(&state);
+        dispatch_async(dispatch_get_main_queue(),^{
+            AppDelegate *owner=weakSelf;
+            if (!owner) return;
+            DestiniaBountyScreen *screen=[DestiniaBountyScreen new];
+            __weak DestiniaBountyScreen *weakScreen=screen;
+            screen.claimHandler=^(int index){
+                AppDelegate *o=weakSelf;
+                if (!o) return;
+                dispatch_async(o->_gameQueue,^{
+                    char message[256]={};
+                    const BOOL ok=destinia_game_bounty_claim(
+                        index,message,sizeof(message))!=0;
+                    destinia_bounty::State next;
+                    destinia_game_bounty_state(&next);
+                    NSString *text=[NSString
+                        stringWithUTF8String:message];
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        DestiniaBountyScreen *sc=weakScreen;
+                        if (sc) [sc applyState:next message:text ok:ok];
+                    });
+                });
+            };
+            screen.closeHandler=^{
+                AppDelegate *o=weakSelf;
+                DestiniaBountyScreen *sc=weakScreen;
+                if (!o || !sc) return;
+                [o closeNativeScreen:sc];
+            };
+            [screen applyState:state message:nil ok:YES];
+            [owner presentNativeScreen:screen from:from];
+        });
+    });
+}
+
 // Build 51: ordens da ponte (lista branca em DestiniaBridge). Roda na
 // fila da ponte: so atomicos, log com mutex e despachos; nada aqui toca
 // save, gameplay ou a fila do quadro. Peca nativa e update 4/5 sao
@@ -1711,6 +1767,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         AppDelegate *owner=weakSelf;
         if (!owner) return;
         [owner openResetScreenFrom:owner->_controller];
+    };
+    _controller.bountyCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openBountyScreenFrom:owner->_controller];
     };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;

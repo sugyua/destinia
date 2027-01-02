@@ -347,6 +347,28 @@ NSArray<NSString *> *DestiniaIconReset(void) {
     ];
 }
 
+// Mural de contratos (build 71): quadro de madeira escura com
+// moldura dourada, pergaminho creme pregado (pino vermelho),
+// linhas de tinta e moeda de ouro no canto da recompensa.
+NSArray<NSString *> *DestiniaIconBounty(void) {
+    return @[
+        @"DDDDDDDDDDDDDD",
+        @"DGGGGGGGGGGGGD",
+        @"DG..........GD",
+        @"DG..RYYYY...GD",
+        @"DG..YYYYYY..GD",
+        @"DG..YDDDDY..GD",
+        @"DG..YYYYYY..GD",
+        @"DG..YDDDYY..GD",
+        @"DG..YYYYYY..GD",
+        @"DG...YYYY.GGGD",
+        @"DG.......GYYGD",
+        @"DG.......GYOGD",
+        @"DGGGGGGGGGGGGD",
+        @"DDDDDDDDDDDDDD",
+    ];
+}
+
 #pragma mark - Caixa com moldura e botao do jogo
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as

@@ -1145,6 +1145,11 @@ void ArmImportRuntime::paintAutoPotionHud(
                        autoPotion_.noticeType);
 }
 
+namespace {
+// Build 71: data local de hoje (definida junto das bounties).
+void bountyToday(int &year, int &month, int &day);
+} // namespace
+
 // Build 66: rastreador de missao. So leitura: contagem de missoes
 // ativas (Game+0x7494, u16) e o primeiro registro valido do array
 // (Game+0x4b54, passo 176; layout mapeado na desmontagem u5).
@@ -1211,6 +1216,34 @@ void ArmImportRuntime::updateQuestTracker(uint32_t frameNumber) {
         if (found.valid) break;
     }
     questLines_ = found;
+    // Build 71: progresso das bounties gravado entre quadros
+    // (1x/s, so se mudou) e contrato prioritario no rastreador
+    // quando nao ha missao original ativa (espirito do PC, onde o
+    // tracker mostra o contrato de bounty).
+    bountyFlushDirty();
+    if (!questLines_.valid && bountyAvailable() &&
+        bountyBookLoaded_ && !bountyBookBroken_) {
+        uint16_t slot = 0;
+        if (readBytes(questGame_ + 0x4886u, &slot, 2) && slot <= 9 &&
+            bountyBook_.present[slot]) {
+            int year = 0, month = 0, day = 0;
+            bountyToday(year, month, day);
+            if (bountyBook_.days[slot].dateKey ==
+                destinia_bounty::dateKeyOf(year, month, day)) {
+                std::string title, objective;
+                if (destinia_bounty::trackerLines(
+                        bountyBook_.days[slot], title, objective)) {
+                    questLines_.valid = true;
+                    questLines_.title = destinia_quest::sanitize(
+                        title.c_str(), destinia_quest::kTitleMax);
+                    questLines_.objective =
+                        destinia_quest::sanitize(
+                            objective.c_str(),
+                            destinia_quest::kObjectiveMax);
+                }
+            }
+        }
+    }
 }
 
 void ArmImportRuntime::paintQuestTrackerHud(
@@ -2393,6 +2426,479 @@ bool ArmImportRuntime::resetApply(int kind, std::string &message) {
               std::to_string(state.attrTarget) + " (-5.000 G)"
         : "HABILIDADES RESETADAS: +" +
               std::to_string(state.skillSpent) + " PONTOS (-5.000 G)";
+    return true;
+}
+
+
+// Build 71: bounties diarias (MURAL DE CONTRATOS, item 9 de 10).
+// Regra do PC (common/bounties*.h da 0.17.4, F8/C): 3 contratos
+// por personagem — caca comum (Soldados Imperiais 61-63), caca a
+// chefe e caca epica — abates no hook ARM de derrota, resgate com
+// o estado gravado antes de creditar e sidecar bounties-v1.txt
+// sem tocar os save*.dat. O PC gerava os 3 fixos uma vez (sem
+// rotacao real) com recompensa fixa + Cash; aqui os contratos
+// giram pela data local, a recompensa em ouro e proporcional ao
+// nivel ancorada nos valores do PC (nivel 50 = 15/35/25 mil G) e
+// Cash nao entra (sem caminho provado de credito no iOS).
+//
+// Contagem igual ao codex/bounties do PC (common/codex_host.h):
+// hook de entrada em checkQuestMonster (R0 = monstro; especie em
+// +8 u16, HP em +0x20 i32; procMonster chama checkQuestMonster
+// antes de gravar o estado morto, entao HP<=0 e a derrota), dedup
+// de cadaver por ponteiro, limpo no respawn (Mon_initMonster) e
+// na troca de mapa (Mon_createMonster). O hook so mexe em memoria
+// (poucos bytes lidos por derrota, nada por quadro); a gravacao
+// do progresso sai entre quadros, 1x/s se mudou, junto da
+// releitura do rastreador de missao — que tambem mostra o
+// contrato prioritario quando nao ha missao original ativa.
+//
+// Resgate na fila do jogo, tela aberta e jogo pausado, igual ao
+// bau/reset: snapshot da build 64 antes do 1o resgate da sessao;
+// marca "resgatado" e grava o sidecar ANTES de creditar (regra do
+// PC: sem resgate duplo); credita via setMyGold conferido via
+// getMyGold; grava pelo SaveGame original com assinatura dos
+// saves conferida. Qualquer falha: ouro devolvido, contrato volta
+// a resgatavel e o sidecar e regravado — nada muda alem do
+// resgate confirmado. Arquivo de contratos ilegivel e preservado
+// e desliga so as bounties (a tela avisa), nunca e apagado nem
+// regenerado por cima. Simbolo ausente idem.
+namespace {
+constexpr uint32_t kBountyLevel = 0x48fau;
+constexpr uint32_t kBountyHp = 0x48f4u;
+
+void bountyToday(int &year, int &month, int &day) {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(__APPLE__) || defined(__linux__)
+    localtime_r(&now, &local);
+#else
+    local = *std::localtime(&now);
+#endif
+    year = local.tm_year + 1900;
+    month = local.tm_mon + 1;
+    day = local.tm_mday;
+}
+} // namespace
+
+bool ArmImportRuntime::enableBounty(uint32_t imageBase,
+                                    uint32_t gameAddress,
+                                    uint32_t canvasAddress,
+                                    uint32_t checkQuestMonsterAddress,
+                                    uint32_t initMonsterAddress,
+                                    uint32_t createMonsterAddress,
+                                    uint32_t saveGameAddress,
+                                    uint32_t getGoldAddress,
+                                    uint32_t setGoldAddress,
+                                    std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress) {
+        error = "Bounties: simbolos Game/GameCanvas ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Bounties: layout ARM incompativel (Game)";
+        return false;
+    }
+    bountyBase_ = imageBase;
+    bountyGame_ = gameAddress;
+    bountyCanvas_ = canvasAddress;
+    // Simbolo ausente nao derruba o jogo: as bounties ficam
+    // indisponiveis e a tela avisa (sem hook nao ha contagem
+    // honesta; sem SaveGame/ouro nao ha resgate seguro).
+    bountyCheckQuest_ = checkQuestMonsterAddress;
+    bountyInitMonster_ = initMonsterAddress;
+    bountyCreateMonster_ = createMonsterAddress;
+    bountySaveGame_ = saveGameAddress;
+    bountyGetGold_ = getGoldAddress;
+    bountySetGold_ = setGoldAddress;
+    if (!bountyCheckQuest_) return true;
+    for (uint32_t address : {bountyCheckQuest_, bountyInitMonster_,
+                             bountyCreateMonster_}) {
+        if (!address) continue;
+        uc_hook hook = 0;
+        const uint32_t at = address & ~1u; // Thumb: PC sem bit 0
+        const uc_err e = uc_hook_add(
+            uc_, &hook, UC_HOOK_CODE,
+            reinterpret_cast<void *>(onBountyHook), this, at, at);
+        if (e != UC_ERR_OK) {
+            // Hook recusado desliga so as bounties, sem derrubar.
+            bountyCheckQuest_ = 0;
+            return true;
+        }
+        bountyHooks_.push_back(hook);
+    }
+    return true;
+}
+
+void ArmImportRuntime::onBountyHook(uc_engine *, uint64_t pc,
+                                    uint32_t, void *data) {
+    auto &self = *static_cast<ArmImportRuntime *>(data);
+    if (!self.bountyCheckQuest_ || self.bountyBookBroken_) return;
+    const uint32_t at = static_cast<uint32_t>(pc) & ~1u;
+    uint32_t monster = 0;
+    if (!self.readReg(UC_ARM_REG_R0, monster) || !monster) return;
+    if (at == (self.bountyInitMonster_ & ~1u) &&
+        self.bountyInitMonster_) {
+        self.bountyCounted_.erase(monster); // respawn: pode contar
+        return;
+    }
+    if (at == (self.bountyCreateMonster_ & ~1u) &&
+        self.bountyCreateMonster_) {
+        self.bountyCounted_.clear(); // mapa novo, igual ao PC
+        return;
+    }
+    if (at != (self.bountyCheckQuest_ & ~1u)) return;
+    uint16_t species = 0, slot = 0;
+    int32_t hp = 0;
+    if (!self.readBytes(monster + 8, &species, 2) ||
+        !self.readBytes(monster + 0x20, &hp, 4) || hp > 0)
+        return;
+    if (!self.bountyCounted_.insert(monster).second) return;
+    // Livro ainda nao lido (1a derrota antes de abrir o mural):
+    // le agora; se estiver quebrado, nao conta nada.
+    std::string error;
+    if (!self.bountyLoadBook(error)) return;
+    if (!self.readBytes(self.bountyGame_ + 0x4886u, &slot, 2) ||
+        slot > 9)
+        return;
+    int year = 0, month = 0, day = 0;
+    bountyToday(year, month, day);
+    const int today = destinia_bounty::dateKeyOf(year, month, day);
+    if (!self.bountyBook_.present[slot] ||
+        self.bountyBook_.days[slot].dateKey != today) {
+        // Dia novo sem mural aberto: gera com o nivel atual p/ o
+        // abate de hoje nao se perder.
+        uint16_t level = 0;
+        self.readBytes(self.bountyGame_ + kBountyLevel, &level, 2);
+        if (!self.bountyEnsureDay(slot, level, error)) return;
+    }
+    if (destinia_bounty::onKill(self.bountyBook_.days[slot],
+                                 species))
+        self.bountyDirty_ = true;
+}
+
+bool ArmImportRuntime::bountyGate(std::string &reason,
+                                  uint16_t &slot) {
+    slot = 0;
+    if (!bountyGame_ || !bountyAvailable()) {
+        reason = "CONTRATOS INDISPONIVEIS NESTA BUILD";
+        return false;
+    }
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    if (!readBytes(bountyBase_ + 0x44240u, &canvasPtr, 4) ||
+        !readBytes(canvasPtr, &canvas, 4) || canvas != bountyCanvas_ ||
+        !readBytes(bountyGame_ + 0x4854u, &mode, 2) || mode != 0 ||
+        !readBytes(bountyGame_ + 0x4866u, &busy, 2) || busy != 0) {
+        reason = "ABRA OS CONTRATOS DURANTE O JOGO";
+        return false;
+    }
+    int16_t curHp = 0;
+    if (!readBytes(bountyGame_ + kBountyHp, &curHp, 2) ||
+        curHp <= 0) {
+        reason = "PERSONAGEM MORTO";
+        return false;
+    }
+    if (!readBytes(bountyGame_ + 0x4886u, &slot, 2) || slot > 9) {
+        reason = "PERSONAGEM NAO CARREGADO";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::bountyLoadBook(std::string &error) {
+    if (bountyBookLoaded_) return !bountyBookBroken_;
+    bountyBookLoaded_ = true;
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        bountyBookBroken_ = true;
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    const auto path = dir / "bounties-v1.txt";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        bountyBook_ = destinia_bounty::Book{}; // 1a vez: livro novo
+        return true;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        bountyBookBroken_ = true;
+        error = "ARQUIVO DE CONTRATOS ILEGIVEL";
+        return false;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    std::string parseError;
+    if (!destinia_bounty::parse(text, bountyBook_, parseError)) {
+        // Preserva o arquivo como esta: nada apagado/regenerado.
+        bountyBookBroken_ = true;
+        error = "ARQUIVO DE CONTRATOS ILEGIVEL";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::bountyWriteBook(std::string &error) {
+    if (bountyBookBroken_) {
+        error = "ARQUIVO DE CONTRATOS ILEGIVEL";
+        return false;
+    }
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto path = dir / "bounties-v1.txt";
+    if (std::filesystem::is_regular_file(path, ec)) {
+        std::filesystem::copy_file(
+            path, dir / "bounties-v1.txt.bak",
+            std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            error = "NAO DEU P/ GUARDAR COPIA DOS CONTRATOS";
+            return false;
+        }
+    }
+    const std::string text = destinia_bounty::serialize(bountyBook_);
+    const auto temp = dir / ".destinia-bounty-bounties-v1.txt.tmp";
+    {
+        std::FILE *file = std::fopen(temp.string().c_str(), "wb");
+        if (!file) {
+            error = "NAO DEU P/ GRAVAR OS CONTRATOS";
+            return false;
+        }
+        const bool wrote =
+            std::fwrite(text.data(), 1, text.size(), file) ==
+            text.size();
+        const bool flushed = std::fflush(file) == 0;
+#if defined(__APPLE__) || defined(__linux__)
+        const bool synced = flushed && ::fsync(::fileno(file)) == 0;
+#else
+        const bool synced = flushed;
+#endif
+        const bool closed = std::fclose(file) == 0;
+        if (!wrote || !synced || !closed) {
+            std::filesystem::remove(temp, ec);
+            error = "NAO DEU P/ GRAVAR OS CONTRATOS";
+            return false;
+        }
+    }
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        std::filesystem::remove(temp, ec);
+        error = "NAO DEU P/ PUBLICAR OS CONTRATOS";
+        return false;
+    }
+    // Confere relendo: o que ficou no disco e o espelho em memoria.
+    std::ifstream in(path, std::ios::binary);
+    const std::string back((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    destinia_bounty::Book check;
+    std::string parseError;
+    if (!in || !destinia_bounty::parse(back, check, parseError) ||
+        destinia_bounty::serialize(check) != text) {
+        error = "CONTRATOS GRAVADOS NAO CONFEREM";
+        return false;
+    }
+    bountyDirty_ = false;
+    return true;
+}
+
+bool ArmImportRuntime::bountyEnsureDay(uint16_t slot, int level,
+                                       std::string &error) {
+    if (!bountyLoadBook(error)) return false;
+    int year = 0, month = 0, day = 0;
+    bountyToday(year, month, day);
+    const int today = destinia_bounty::dateKeyOf(year, month, day);
+    if (bountyBook_.present[slot] &&
+        bountyBook_.days[slot].dateKey == today)
+        return true;
+    // Dia virou (ou slot novo): contratos novos, progresso zero.
+    // O dia anterior nao resgatado expira, igual a rotacao diaria.
+    bountyBook_.present[slot] = true;
+    bountyBook_.days[slot] =
+        destinia_bounty::generateDay(year, month, day, level);
+    return bountyWriteBook(error);
+}
+
+void ArmImportRuntime::bountyFlushDirty() {
+    if (!bountyDirty_ || bountyBookBroken_) return;
+    std::string error;
+    bountyWriteBook(error); // falha mantem dirty p/ tentar de novo
+}
+
+bool ArmImportRuntime::bountySnapshotBefore(std::string &error) {
+#if !DESTINIA_NATIVE_SAFE_SAVE
+    error = "BACKUP DO SAVE INDISPONIVEL NESTA COMPILACAO";
+    return false;
+#else
+    if (bountySnapshotDone_) return true;
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(__APPLE__) || defined(__linux__)
+    localtime_r(&now, &local);
+#else
+    local = *std::localtime(&now);
+#endif
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d",
+                  local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                  local.tm_hour, local.tm_min, local.tm_sec);
+    std::filesystem::path outPath;
+    std::string snapshotError;
+    if (!destinia::savebackup::createSnapshot(
+            dir, stamp, "antes-do-resgate",
+            static_cast<int64_t>(now), 71, outPath, snapshotError)) {
+        error = "BACKUP ANTES DO RESGATE FALHOU: " + snapshotError;
+        return false;
+    }
+    bountySnapshotDone_ = true;
+    return true;
+#endif
+}
+
+destinia_bounty::State ArmImportRuntime::bountyState() {
+    using namespace destinia_bounty;
+    State state;
+    std::string reason;
+    uint16_t slot = 0;
+    if (!bountyGate(reason, slot)) {
+        state.reason = reason;
+        return state;
+    }
+    uint16_t level = 0;
+    if (!readBytes(bountyGame_ + kBountyLevel, &level, 2)) {
+        state.reason = "PERSONAGEM ILEGIVEL";
+        return state;
+    }
+    std::string error;
+    if (!bountyEnsureDay(slot, level, error)) {
+        state.reason = error;
+        return state;
+    }
+    bountyFlushDirty();
+    state.level = level;
+    state.dateKey = bountyBook_.days[slot].dateKey;
+    state.contracts = bountyBook_.days[slot].contracts;
+    uint32_t balance = 0;
+    if (invokeArm(bountyGetGold_, 0, 0, 0, balance) &&
+        balance <= 0x7fffffffu)
+        state.gold = static_cast<int>(balance);
+    state.available = true;
+    return state;
+}
+
+bool ArmImportRuntime::bountyClaim(int index, std::string &message) {
+    using namespace destinia_bounty;
+    State state = bountyState();
+    if (const char *blocked = canClaim(state, index)) {
+        message = blocked;
+        return false;
+    }
+    std::string error;
+    if (!bountySnapshotBefore(error)) {
+        message = error;
+        return false;
+    }
+    std::string reason;
+    uint16_t slot = 0;
+    if (!bountyGate(reason, slot) ||
+        !bountyBook_.present[slot] ||
+        bountyBook_.days[slot].dateKey != state.dateKey) {
+        message = reason.empty() ? "CONTRATO MUDOU - REABRA O MURAL"
+                                 : reason;
+        return false;
+    }
+    Contract &contract = bountyBook_.days[slot].contracts[index];
+    if (contract.claimed || !contract.complete()) {
+        message = "CONTRATO MUDOU - REABRA O MURAL";
+        return false;
+    }
+    const int reward = contract.rewardGold;
+    uint32_t balance = 0, ignored = 0;
+    if (!invokeArm(bountyGetGold_, 0, 0, 0, balance) ||
+        balance > 0x7fffffffu) {
+        message = "OURO ILEGIVEL - NADA MUDOU";
+        return false;
+    }
+    // Regra do PC: "resgatado" gravado ANTES de creditar. Se o app
+    // morrer no meio, nao ha resgate duplo (e o snapshot cobre o
+    // save). Falha daqui p/ frente desfaz marca e ouro.
+    contract.claimed = true;
+    if (!bountyWriteBook(error)) {
+        contract.claimed = false;
+        message = error;
+        return false;
+    }
+    auto rollback = [&](const char *why) {
+        uint32_t current = 0;
+        if (invokeArm(bountyGetGold_, 0, 0, 0, current) &&
+            current != balance)
+            invokeArm(bountySetGold_, balance, 0, 0, ignored);
+        contract.claimed = false;
+        std::string writeError;
+        bountyWriteBook(writeError);
+        message = why;
+        return false;
+    };
+    const uint32_t credited = balance + static_cast<uint32_t>(reward);
+    uint32_t after = 0;
+    if (!invokeArm(bountySetGold_, credited, 0, 0, ignored) ||
+        !invokeArm(bountyGetGold_, 0, 0, 0, after) ||
+        after != credited)
+        return rollback("CREDITO FALHOU - NADA MUDOU");
+    // SaveGame original com assinatura conferida, igual ao bau.
+    auto saveSignature = [this]() {
+        std::string signature;
+        const auto dir = stashSaveDir();
+        std::error_code ec;
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec))
+            return signature;
+        std::vector<std::filesystem::path> paths;
+        for (const auto &entry :
+             std::filesystem::directory_iterator(dir, ec))
+            paths.push_back(entry.path());
+        std::sort(paths.begin(), paths.end());
+        for (const auto &path : paths) {
+            const std::string name = path.filename().string();
+            if (name != "msave.dat" &&
+                !(name.rfind("save", 0) == 0 && name.size() > 8 &&
+                  name.compare(name.size() - 4, 4, ".dat") == 0))
+                continue;
+            const auto mtime =
+                std::filesystem::last_write_time(path, ec);
+            signature +=
+                name + ":" +
+                std::to_string(static_cast<uint64_t>(
+                    std::filesystem::file_size(path, ec))) +
+                ":" +
+                std::to_string(static_cast<int64_t>(
+                    mtime.time_since_epoch().count())) +
+                ";";
+        }
+        return signature;
+    };
+    const std::string signatureBefore = saveSignature();
+    if (!invokeArm(bountySaveGame_, slot, 0, 0, ignored) ||
+        saveSignature() == signatureBefore) {
+        // Save nao gravou: volta ouro e marca, tenta gravar o
+        // estado original de novo p/ disco e memoria concordarem.
+        invokeArm(bountySetGold_, balance, 0, 0, ignored);
+        contract.claimed = false;
+        std::string writeError;
+        bountyWriteBook(writeError);
+        invokeArm(bountySaveGame_, slot, 0, 0, ignored);
+        message = "SAVE NAO GRAVOU - NADA MUDOU";
+        return false;
+    }
+    ++bountyClaims_;
+    message = "RESGATADO: +" + std::to_string(reward) + " G";
     return true;
 }
 

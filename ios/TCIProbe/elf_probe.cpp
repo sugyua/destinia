@@ -447,6 +447,46 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha no reset: "+runtimeError);
             }
+            // Build 71: bounties diarias (MURAL DE CONTRATOS,
+            // regra do PC). Simbolos pelo nome; qualquer um ausente
+            // desliga so as bounties (a tela avisa). Game/GameCanvas
+            // obrigatorios, igual ao reset.
+            {
+                std::map<std::string,uint32_t> bountySymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas" ||
+                         image.names[i]=="checkQuestMonster" ||
+                         image.names[i]=="Mon_initMonster" ||
+                         image.names[i]=="Mon_createMonster" ||
+                         image.names[i]=="GameCanvas_SaveGame" ||
+                         image.names[i]=="getMyGold" ||
+                         image.names[i]=="setMyGold"))
+                        bountySymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                auto bountySymbolOrZero=[&](const char *name)->uint32_t{
+                    const auto it=bountySymbols.find(name);
+                    return it==bountySymbols.end()?0:it->second;
+                };
+                if (!bountySymbols.count("Game") ||
+                    !bountySymbols.count("GameCanvas") ||
+                    !runtime->enableBounty(
+                        static_cast<uint32_t>(base),
+                        bountySymbols["Game"],
+                        bountySymbols["GameCanvas"],
+                        bountySymbolOrZero("checkQuestMonster"),
+                        bountySymbolOrZero("Mon_initMonster"),
+                        bountySymbolOrZero("Mon_createMonster"),
+                        bountySymbolOrZero("GameCanvas_SaveGame"),
+                        bountySymbolOrZero("getMyGold"),
+                        bountySymbolOrZero("setMyGold"),
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha nas bounties: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
@@ -1488,6 +1528,28 @@ extern "C" int destinia_game_reset_apply(
         return 0;
     std::string result;
     const bool ok = activeGame->runtime->resetApply(kind, result);
+    std::snprintf(message, capacity, "%s", result.c_str());
+    return ok ? 1 : 0;
+}
+
+// Build 71: estado das bounties p/ a tela MURAL DE CONTRATOS
+// (destinia_bounty::State via void*, lido na fila do jogo).
+extern "C" int destinia_game_bounty_state(void *outState) {
+    if (!activeGame || !activeGame->runtime || !outState) return 0;
+    *static_cast<destinia_bounty::State *>(outState) =
+        activeGame->runtime->bountyState();
+    return 1;
+}
+
+// Build 71: resgata o contrato (index 0-2) na fila do jogo, com
+// snapshot antes, sidecar gravado antes do credito, ouro conferido
+// e rollback em falha.
+extern "C" int destinia_game_bounty_claim(
+    int index, char *message, size_t capacity) {
+    if (!activeGame || !activeGame->runtime || !message || !capacity)
+        return 0;
+    std::string result;
+    const bool ok = activeGame->runtime->bountyClaim(index, result);
     std::snprintf(message, capacity, "%s", result.c_str());
     return ok ? 1 : 0;
 }

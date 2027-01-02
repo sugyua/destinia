@@ -664,6 +664,13 @@ jobs:
           /tmp/destinia-reset-test
           echo "Reset: custo 5.000 G, travas, devolucao de pontos e sanidade OK"
 
+      - name: Bounties diarias (build 71)
+        run: |
+          set -euo pipefail
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror ios/TCIProbe/destinia_bounty_test.cpp -o /tmp/destinia-bounty-test
+          /tmp/destinia-bounty-test
+          echo "Bounties: rotacao diaria, recompensa por nivel, contagem, resgate e sidecar OK"
+
       - name: Build TCIProbe IPA
         run: |
           set -eux
@@ -723,6 +730,7 @@ jobs:
             ios/TCIProbe/DestiniaCatalogScreen.mm \
             ios/TCIProbe/DestiniaStashScreen.mm \
             ios/TCIProbe/DestiniaResetScreen.mm \
+            ios/TCIProbe/DestiniaBountyScreen.mm \
             ios/TCIProbe/DestiniaCloudTelemetry.mm \
             ios/TCIProbe/DestiniaBridge.mm \
             ios/TCIProbe/DestiniaCrashLog.cpp \
@@ -757,9 +765,9 @@ jobs:
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.5.7.70</string>
+            <string>0.5.7.71</string>
             <key>CFBundleVersion</key>
-            <string>70</string>
+            <string>71</string>
             <key>NSLocalNetworkUsageDescription</key>
             <string>Ponte de diagnostico: log ao vivo e ordens de teste vindas do PC do Marcio pela rede Tailscale.</string>
             <key>NSAppTransportSecurity</key>

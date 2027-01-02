@@ -8,11 +8,13 @@
 #include "destinia_teleport.h"
 #include "destinia_stash.h"
 #include "destinia_reset.h"
+#include "destinia_bounty.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <array>
 #include <utility>
 #include <vector>
@@ -163,6 +165,38 @@ public:
     // kind 0 = atributos, 1 = habilidades.
     bool resetApply(int kind, std::string &message);
     uint64_t resetCount() const { return resetCount_; }
+    // Build 71: bounties diarias (MURAL DE CONTRATOS, regra do PC
+    // common/bounties*.h): 3 contratos por personagem girando pela
+    // data local (caca comum 61-63, chefe do dia 100-109, caca
+    // epica), recompensa em ouro proporcional ao nivel ancorada
+    // nos valores do PC. Abates contados no hook de entrada do
+    // checkQuestMonster original (R0=monstro, especie +8, HP
+    // +0x20<=0, dedup de cadaver igual ao codex do PC; respawn e
+    // troca de mapa limpam o dedup). Persistencia em sidecar
+    // bounties-v1.txt atomico com checksum (igual ao bau da 69),
+    // snapshot da build 64 antes do 1o resgate da sessao, estado
+    // "resgatado" gravado ANTES de creditar o ouro (sem resgate
+    // duplo), credito via setMyGold conferido e SaveGame original
+    // com assinatura conferida; falha devolve o ouro e o contrato
+    // volta a resgatavel. Simbolo ausente desliga so as bounties
+    // (a tela avisa), nunca o jogo. O hook so mexe em memoria; a
+    // gravacao do progresso sai entre quadros (1x/s se mudou).
+    bool enableBounty(uint32_t imageBase, uint32_t gameAddress,
+                      uint32_t canvasAddress,
+                      uint32_t checkQuestMonsterAddress,
+                      uint32_t initMonsterAddress,
+                      uint32_t createMonsterAddress,
+                      uint32_t saveGameAddress,
+                      uint32_t getGoldAddress,
+                      uint32_t setGoldAddress, std::string &error);
+    bool bountyAvailable() const {
+        return bountyCheckQuest_ && bountySaveGame_ &&
+               bountyGetGold_ && bountySetGold_;
+    }
+    destinia_bounty::State bountyState();
+    // index 0-2 = contrato do dia.
+    bool bountyClaim(int index, std::string &message);
+    uint64_t bountyClaims() const { return bountyClaims_; }
     uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
@@ -324,6 +358,16 @@ private:
     // Build 70: gate/estado/snapshot do reset (fila do jogo).
     bool resetGate(std::string &reason, uint16_t &slot);
     bool resetSnapshotBefore(std::string &error);
+    // Build 71: gate/livro/snapshot/hook das bounties.
+    bool bountyGate(std::string &reason, uint16_t &slot);
+    bool bountyLoadBook(std::string &error);
+    bool bountyWriteBook(std::string &error);
+    bool bountySnapshotBefore(std::string &error);
+    // Garante os contratos de hoje do slot (gera e grava se o dia
+    // virou ou o slot e novo). level fixa a recompensa do dia.
+    bool bountyEnsureDay(uint16_t slot, int level, std::string &error);
+    void bountyFlushDirty();
+    static void onBountyHook(uc_engine *, uint64_t, uint32_t, void *);
     bool invokeArm(uint32_t address, uint32_t a0, uint32_t a1,
                    uint32_t a2, uint32_t &result);
     static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
@@ -579,6 +623,28 @@ private:
     uint32_t resetSetGold_ = 0;
     bool resetSnapshotDone_ = false;
     uint64_t resetCount_ = 0;
+    // Build 71: bounties diarias. bountyBook_ e o espelho em
+    // memoria do sidecar; bountyDirty_ = progresso contado no hook
+    // ainda nao gravado (sai entre quadros). bountyCounted_ e o
+    // dedup de cadaver (ponteiro do monstro), limpo no respawn
+    // (Mon_initMonster) e na troca de mapa (Mon_createMonster).
+    uint32_t bountyBase_ = 0;
+    uint32_t bountyGame_ = 0;
+    uint32_t bountyCanvas_ = 0;
+    uint32_t bountyCheckQuest_ = 0;
+    uint32_t bountyInitMonster_ = 0;
+    uint32_t bountyCreateMonster_ = 0;
+    uint32_t bountySaveGame_ = 0;
+    uint32_t bountyGetGold_ = 0;
+    uint32_t bountySetGold_ = 0;
+    std::vector<uc_hook> bountyHooks_;
+    destinia_bounty::Book bountyBook_;
+    bool bountyBookLoaded_ = false;
+    bool bountyBookBroken_ = false;
+    bool bountyDirty_ = false;
+    bool bountySnapshotDone_ = false;
+    uint64_t bountyClaims_ = 0;
+    std::set<uint32_t> bountyCounted_;
     std::vector<uint8_t> potionTable_;
     bool potionTableTried_ = false;
     uint32_t wideImageBase_ = 0;

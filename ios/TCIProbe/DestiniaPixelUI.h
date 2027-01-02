@@ -46,6 +46,9 @@ NSArray<NSString *> *DestiniaIconBook(void);
 NSArray<NSString *> *DestiniaIconChest(void);
 // Pergaminho de reset (build 70): folha creme, seta circular laranja.
 NSArray<NSString *> *DestiniaIconReset(void);
+// Mural de contratos (build 71): quadro de madeira, pergaminho
+// pregado e moeda de ouro da recompensa.
+NSArray<NSString *> *DestiniaIconBounty(void);
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as
 // janelas de menu do jogo. Sem canto arredondado.
