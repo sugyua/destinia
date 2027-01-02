@@ -210,7 +210,7 @@ struct CatalogRow {
       for (auto &line : cat::detail(_key))
         _rows.push_back({line.text, line.color, -1});
   } else if (!_tab) {
-    [self controls:@[ @"GUERREIRO", @"ATIRADOR", @"LADINO" ]
+    [self controls:@[ @"GUERREIRO", @"ATIRADOR", @"LADINO", @"MAGO" ]
              first:10
             active:_classe - 1
                  y:y];
@@ -223,7 +223,7 @@ struct CatalogRow {
           {std::string(item->nome) + " / NV " + std::to_string(item->level),
            0xffff, key});
     }
-    footer = @"240 ENTRADAS - 48 EQUIPAMENTOS X 5 RARIDADES";
+    footer = @"320 ENTRADAS - 64 EQUIPAMENTOS X 5 RARIDADES";
   } else {
     [self controls:@[ @"TODOS", @"COMUNS", @"CHEFES" ]
              first:30

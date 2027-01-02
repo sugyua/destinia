@@ -9,6 +9,7 @@
 #include "destinia_stash.h"
 #include "destinia_reset.h"
 #include "destinia_bounty.h"
+#include "destinia_mage.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -193,6 +194,29 @@ public:
         return bountyCheckQuest_ && bountySaveGame_ &&
                bountyGetGold_ && bountySetGold_;
     }
+    // Build 72: classe Mago (item 10 de 10). Arquetipo no host
+    // sobre a classe-base original (tabelas ARM fixas p/ 3
+    // classes; nunca gravar 4o indice em Game+0x4888, save
+    // continua original): identidade no sidecar mage-v1.txt,
+    // perfil de atributos FOR-4 DES+0 VIT-3 INT+7 sobre nivel+10
+    // pela escrita original do pergaminho (build 70), pontos de
+    // habilidade devolvidos na consagracao p/ build de magia,
+    // cajados/robes no catalogo (aba MAGO). Snapshot da build 64
+    // antes, sidecar atomico com checksum, SaveGame original com
+    // assinatura conferida, rollback completo; desfazer restaura
+    // o perfil base. Simbolo ausente desliga so o Mago.
+    bool enableMage(uint32_t imageBase, uint32_t gameAddress,
+                    uint32_t canvasAddress,
+                    uint32_t saveGameAddress,
+                    uint32_t calcHeroStatAddress,
+                    uint32_t setSkillDataAddress, std::string &error);
+    bool mageAvailable() const {
+        return mageSaveGame_ && mageCalc_ && mageSetSkill_;
+    }
+    destinia_mage::State mageState();
+    // kind 0 = consagrar, 1 = desfazer.
+    bool mageApply(int kind, std::string &message);
+    uint64_t mageCount() const { return mageCount_; }
     destinia_bounty::State bountyState();
     // index 0-2 = contrato do dia.
     bool bountyClaim(int index, std::string &message);
@@ -360,6 +384,11 @@ private:
     bool resetSnapshotBefore(std::string &error);
     // Build 71: gate/livro/snapshot/hook das bounties.
     bool bountyGate(std::string &reason, uint16_t &slot);
+    // Build 72: gate/livro/snapshot do Mago.
+    bool mageGate(std::string &reason, uint16_t &slot);
+    bool mageLoadBook(std::string &error);
+    bool mageWriteBook(std::string &error);
+    bool mageSnapshotBefore(std::string &error);
     bool bountyLoadBook(std::string &error);
     bool bountyWriteBook(std::string &error);
     bool bountySnapshotBefore(std::string &error);
@@ -644,6 +673,19 @@ private:
     bool bountyDirty_ = false;
     bool bountySnapshotDone_ = false;
     uint64_t bountyClaims_ = 0;
+    // Build 72: classe Mago. mageBook_ e o espelho em memoria do
+    // sidecar mage-v1.txt (identidade por slot).
+    uint32_t mageBase_ = 0;
+    uint32_t mageGame_ = 0;
+    uint32_t mageCanvas_ = 0;
+    uint32_t mageSaveGame_ = 0;
+    uint32_t mageCalc_ = 0;
+    uint32_t mageSetSkill_ = 0;
+    destinia_mage::Book mageBook_;
+    bool mageBookLoaded_ = false;
+    bool mageBookBroken_ = false;
+    bool mageSnapshotDone_ = false;
+    uint64_t mageCount_ = 0;
     std::set<uint32_t> bountyCounted_;
     std::vector<uint8_t> potionTable_;
     bool potionTableTried_ = false;

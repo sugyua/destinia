@@ -487,6 +487,40 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha nas bounties: "+runtimeError);
             }
+            // Build 72: classe Mago (item 10 de 10), arquetipo no
+            // host sobre a classe-base original. Simbolos pelo
+            // nome; qualquer um ausente desliga so o Mago (a tela
+            // avisa). Game/GameCanvas obrigatorios, igual ao reset.
+            {
+                std::map<std::string,uint32_t> mageSymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas" ||
+                         image.names[i]=="GameCanvas_SaveGame" ||
+                         image.names[i]=="GameUI_calcHeroStat" ||
+                         image.names[i]=="GameUI_setSkillData"))
+                        mageSymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                auto mageSymbolOrZero=[&](const char *name)->uint32_t{
+                    const auto it=mageSymbols.find(name);
+                    return it==mageSymbols.end()?0:it->second;
+                };
+                if (!mageSymbols.count("Game") ||
+                    !mageSymbols.count("GameCanvas") ||
+                    !runtime->enableMage(
+                        static_cast<uint32_t>(base),
+                        mageSymbols["Game"],
+                        mageSymbols["GameCanvas"],
+                        mageSymbolOrZero("GameCanvas_SaveGame"),
+                        mageSymbolOrZero("GameUI_calcHeroStat"),
+                        mageSymbolOrZero("GameUI_setSkillData"),
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha no Mago: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
@@ -1550,6 +1584,28 @@ extern "C" int destinia_game_bounty_claim(
         return 0;
     std::string result;
     const bool ok = activeGame->runtime->bountyClaim(index, result);
+    std::snprintf(message, capacity, "%s", result.c_str());
+    return ok ? 1 : 0;
+}
+
+// Build 72: estado do Mago p/ a tela MAGO (destinia_mage::State
+// via void*, lido na fila do jogo).
+extern "C" int destinia_game_mage_state(void *outState) {
+    if (!activeGame || !activeGame->runtime || !outState) return 0;
+    *static_cast<destinia_mage::State *>(outState) =
+        activeGame->runtime->mageState();
+    return 1;
+}
+
+// Build 72: consagra (kind 0) ou desfaz (kind 1) o Mago na fila
+// do jogo, com snapshot antes, sidecar atomico, escrita original
+// e rollback em falha.
+extern "C" int destinia_game_mage_apply(
+    int kind, char *message, size_t capacity) {
+    if (!activeGame || !activeGame->runtime || !message || !capacity)
+        return 0;
+    std::string result;
+    const bool ok = activeGame->runtime->mageApply(kind, result);
     std::snprintf(message, capacity, "%s", result.c_str());
     return ok ? 1 : 0;
 }

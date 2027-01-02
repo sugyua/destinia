@@ -15,6 +15,7 @@
 #import "DestiniaStashScreen.h"
 #import "DestiniaResetScreen.h"
 #import "DestiniaBountyScreen.h"
+#import "DestiniaMageScreen.h"
 #import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -62,6 +63,9 @@ extern "C" int destinia_game_reset_apply(
 extern "C" int destinia_game_bounty_state(void *outState);
 extern "C" int destinia_game_bounty_claim(
     int index, char *message, size_t capacity);
+extern "C" int destinia_game_mage_state(void *outState);
+extern "C" int destinia_game_mage_apply(
+    int kind, char *message, size_t capacity);
 
 static constexpr size_t kHeight=240;
 // Build 60: largura do jogo na proporcao da tela real (altura 240,
@@ -190,6 +194,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^resetCallback)(void);
 // Build 71: abre o mural de contratos (bounties diarias). Mesma fileira.
 @property (nonatomic,copy) void (^bountyCallback)(void);
+// Build 72: abre a tela da classe Mago. Mesma fileira.
+@property (nonatomic,copy) void (^mageCallback)(void);
 // Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
 // virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
 @property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
@@ -208,6 +214,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,strong) UIButton *stashButton;
 @property (nonatomic,strong) UIButton *resetButton;
 @property (nonatomic,strong) UIButton *bountyButton;
+@property (nonatomic,strong) UIButton *mageButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -293,7 +300,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.bountyButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.bountyButton setTitle:@"MURAL" forState:UIControlStateNormal];
     [self.bountyButton addTarget:self action:@selector(requestBounty) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton]) {
+    self.mageButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.mageButton setTitle:@"MAGO" forState:UIControlStateNormal];
+    [self.mageButton addTarget:self action:@selector(requestMage) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton,self.mageButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:10];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -351,6 +361,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)requestStash { if (self.stashCallback) self.stashCallback(); }
 - (void)requestReset { if (self.resetCallback) self.resetCallback(); }
 - (void)requestBounty { if (self.bountyCallback) self.bountyCallback(); }
+- (void)requestMage { if (self.mageCallback) self.mageCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     DestiniaCaptureSafeArea(self.view);
@@ -379,16 +390,16 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        // Build 71: 12 botoes (entra o MURAL), larguras e fonte
-        // apertadas p/ a fileira nao crescer (612 contra 632 da
-        // build 70).
-        UIButton *rowButtons[12]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton};
-        const CGFloat rowWidths[12]={44,44,58,50,40,46,46,46,46,36,46,44};
-        const CGFloat rowGap=6;
+        // Build 72: 13 botoes (entra o MAGO), larguras e gap
+        // apertados p/ a fileira nao crescer (630 contra 612 da
+        // build 71, dentro da safe area).
+        UIButton *rowButtons[13]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton,self.mageButton};
+        const CGFloat rowWidths[13]={42,42,54,48,38,44,44,44,44,34,44,42,40};
+        const CGFloat rowGap=4;
         CGFloat totalWidth=-rowGap;
-        for (int i=0;i<12;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        for (int i=0;i<13;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
         CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<12;++i) {
+        for (int i=0;i<13;++i) {
             if (rowButtons[i].hidden) continue;
             rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
             x+=rowWidths[i]+rowGap;
@@ -1119,7 +1130,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 // Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton,_controller.stashButton,_controller.resetButton,_controller.bountyButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton,_controller.stashButton,_controller.resetButton,_controller.bountyButton,_controller.mageButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
@@ -1474,6 +1485,51 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     });
 }
 
+// Build 72: classe Mago (item 10 de 10). Estado lido na fila do
+// jogo antes de apresentar (jogo pausado com a tela aberta, igual
+// as outras); consagrar/desfazer confirmado roda na fila do jogo
+// (snapshot antes, sidecar atomico, escrita original, SaveGame
+// conferido e rollback no runtime) e a tela recebe o estado
+// relido + mensagem.
+- (void)openMageScreenFrom:(UIViewController *)from {
+    __weak AppDelegate *weakSelf=self;
+    dispatch_async(_gameQueue,^{
+        destinia_mage::State state;
+        destinia_game_mage_state(&state);
+        dispatch_async(dispatch_get_main_queue(),^{
+            AppDelegate *owner=weakSelf;
+            if (!owner) return;
+            DestiniaMageScreen *screen=[DestiniaMageScreen new];
+            __weak DestiniaMageScreen *weakScreen=screen;
+            screen.actionHandler=^(int kind){
+                AppDelegate *o=weakSelf;
+                if (!o) return;
+                dispatch_async(o->_gameQueue,^{
+                    char message[256]={};
+                    const BOOL ok=destinia_game_mage_apply(
+                        kind,message,sizeof(message))!=0;
+                    destinia_mage::State next;
+                    destinia_game_mage_state(&next);
+                    NSString *text=[NSString
+                        stringWithUTF8String:message];
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        DestiniaMageScreen *sc=weakScreen;
+                        if (sc) [sc applyState:next message:text ok:ok];
+                    });
+                });
+            };
+            screen.closeHandler=^{
+                AppDelegate *o=weakSelf;
+                DestiniaMageScreen *sc=weakScreen;
+                if (!o || !sc) return;
+                [o closeNativeScreen:sc];
+            };
+            [screen applyState:state message:nil ok:YES];
+            [owner presentNativeScreen:screen from:from];
+        });
+    });
+}
+
 // Build 51: ordens da ponte (lista branca em DestiniaBridge). Roda na
 // fila da ponte: so atomicos, log com mutex e despachos; nada aqui toca
 // save, gameplay ou a fila do quadro. Peca nativa e update 4/5 sao
@@ -1772,6 +1828,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         AppDelegate *owner=weakSelf;
         if (!owner) return;
         [owner openBountyScreenFrom:owner->_controller];
+    };
+    _controller.mageCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openMageScreenFrom:owner->_controller];
     };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;

@@ -49,6 +49,9 @@ NSArray<NSString *> *DestiniaIconReset(void);
 // Mural de contratos (build 71): quadro de madeira, pergaminho
 // pregado e moeda de ouro da recompensa.
 NSArray<NSString *> *DestiniaIconBounty(void);
+// Retrato do Mago (build 72): chapeu pontudo roxo, barba branca,
+// cajado com orbe azul — pixel no estilo dos retratos originais.
+NSArray<NSString *> *DestiniaIconMage(void);
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as
 // janelas de menu do jogo. Sem canto arredondado.

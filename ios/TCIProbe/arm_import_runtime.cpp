@@ -2902,6 +2902,438 @@ bool ArmImportRuntime::bountyClaim(int index, std::string &message) {
     return true;
 }
 
+
+// Build 72: classe Mago (item 10 de 10). Arquetipo no host sobre
+// a classe-base original: as tabelas ARM de skills/atributos sao
+// fixas p/ 3 classes (investigacao do PC), entao NUNCA gravamos
+// um 4o indice em Game+0x4888 — o save continua original e
+// carregavel em qualquer build. A identidade do Mago mora no
+// sidecar mage-v1.txt (slot -> classe-base bruta/nivel/data),
+// atomico com checksum + .bak igual ao bau/bounties; o perfil de
+// atributos usa a escrita original do pergaminho de reset
+// (build 70) com FOR-4 DES+0 VIT-3 INT+7 sobre nivel+10 (soma
+// zero, balanceamento em destinia_mage.h) e os pontos de
+// habilidade gastos voltam de graca na consagracao (conservacao
+// gasto+livre) p/ montar a build de magia na tela original.
+// Transacao na fila do jogo, tela aberta e jogo pausado, igual ao
+// bau/reset/bounties: snapshot da build 64 (antes-do-mago) antes
+// da 1a consagracao/desfazer da sessao; sidecar gravado antes da
+// escrita de memoria; foto da regiao p/ rollback; aplica,
+// recalcula (setSkillData + calcHeroStat originais) e confere;
+// SaveGame original com assinatura conferida. Qualquer falha:
+// memoria e sidecar voltam e nada muda. Desfazer restaura o
+// perfil base (nivel+10 nos quatro) sem mexer nas habilidades.
+// Arquivo do Mago ilegivel e preservado e desliga so o Mago.
+// Simbolo ausente idem. Nada novo no caminho do quadro.
+namespace {
+constexpr uint32_t kMageSkills = 0x489eu;   // 28 bytes de nivel
+constexpr uint32_t kMageAttrs = 0x48bau;    // FOR/DES/VIT/INT
+constexpr uint32_t kMageAttrTail = 0x48c2u; // nivel-1 no original
+constexpr uint32_t kMageBonus = 0x48d4u;    // bonus/derivados
+constexpr uint32_t kMagePoints = 0x48eeu;   // pontos livres
+constexpr uint32_t kMageLevel = 0x48fau;
+constexpr uint32_t kMageHp = 0x48f4u;
+constexpr uint32_t kMageBaseClass = 0x4888u; // heroClass bruto
+
+int mageTodayKey() {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(__APPLE__) || defined(__linux__)
+    localtime_r(&now, &local);
+#else
+    local = *std::localtime(&now);
+#endif
+    return (local.tm_year + 1900) * 10000 + (local.tm_mon + 1) * 100 +
+           local.tm_mday;
+}
+} // namespace
+
+bool ArmImportRuntime::enableMage(uint32_t imageBase,
+                                  uint32_t gameAddress,
+                                  uint32_t canvasAddress,
+                                  uint32_t saveGameAddress,
+                                  uint32_t calcHeroStatAddress,
+                                  uint32_t setSkillDataAddress,
+                                  std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress) {
+        error = "Mago: simbolos Game/GameCanvas ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Mago: layout ARM incompativel (Game)";
+        return false;
+    }
+    mageBase_ = imageBase;
+    mageGame_ = gameAddress;
+    mageCanvas_ = canvasAddress;
+    // Simbolo ausente nao derruba o jogo: o Mago fica indisponivel
+    // e a tela avisa (sem escrita original nao ha consagracao
+    // segura).
+    mageSaveGame_ = saveGameAddress;
+    mageCalc_ = calcHeroStatAddress;
+    mageSetSkill_ = setSkillDataAddress;
+    return true;
+}
+
+bool ArmImportRuntime::mageGate(std::string &reason, uint16_t &slot) {
+    slot = 0;
+    if (!mageGame_ || !mageAvailable()) {
+        reason = "MAGO INDISPONIVEL NESTA BUILD";
+        return false;
+    }
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    if (!readBytes(mageBase_ + 0x44240u, &canvasPtr, 4) ||
+        !readBytes(canvasPtr, &canvas, 4) || canvas != mageCanvas_ ||
+        !readBytes(mageGame_ + 0x4854u, &mode, 2) || mode != 0 ||
+        !readBytes(mageGame_ + 0x4866u, &busy, 2) || busy != 0) {
+        reason = "ABRA O MAGO DURANTE O JOGO";
+        return false;
+    }
+    int16_t curHp = 0;
+    if (!readBytes(mageGame_ + kMageHp, &curHp, 2) || curHp <= 0) {
+        reason = "PERSONAGEM MORTO";
+        return false;
+    }
+    if (!readBytes(mageGame_ + 0x4886u, &slot, 2) || slot > 9) {
+        reason = "PERSONAGEM NAO CARREGADO";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::mageLoadBook(std::string &error) {
+    if (mageBookLoaded_) return !mageBookBroken_;
+    mageBookLoaded_ = true;
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        mageBookBroken_ = true;
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    const auto path = dir / "mage-v1.txt";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        mageBook_ = destinia_mage::Book{}; // 1a vez: livro novo
+        return true;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        mageBookBroken_ = true;
+        error = "ARQUIVO DO MAGO ILEGIVEL";
+        return false;
+    }
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    std::string parseError;
+    if (!destinia_mage::parse(text, mageBook_, parseError)) {
+        // Preserva o arquivo como esta: nada apagado/regenerado.
+        mageBookBroken_ = true;
+        error = "ARQUIVO DO MAGO ILEGIVEL";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::mageWriteBook(std::string &error) {
+    if (mageBookBroken_) {
+        error = "ARQUIVO DO MAGO ILEGIVEL";
+        return false;
+    }
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto path = dir / "mage-v1.txt";
+    if (std::filesystem::is_regular_file(path, ec)) {
+        std::filesystem::copy_file(
+            path, dir / "mage-v1.txt.bak",
+            std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            error = "NAO DEU P/ GUARDAR COPIA DO MAGO";
+            return false;
+        }
+    }
+    const std::string text = destinia_mage::serialize(mageBook_);
+    const auto temp = dir / ".destinia-mage-mage-v1.txt.tmp";
+    {
+        std::FILE *file = std::fopen(temp.string().c_str(), "wb");
+        if (!file) {
+            error = "NAO DEU P/ GRAVAR O MAGO";
+            return false;
+        }
+        const bool wrote =
+            std::fwrite(text.data(), 1, text.size(), file) ==
+            text.size();
+        const bool flushed = std::fflush(file) == 0;
+#if defined(__APPLE__) || defined(__linux__)
+        const bool synced = flushed && ::fsync(::fileno(file)) == 0;
+#else
+        const bool synced = flushed;
+#endif
+        const bool closed = std::fclose(file) == 0;
+        if (!wrote || !synced || !closed) {
+            std::filesystem::remove(temp, ec);
+            error = "NAO DEU P/ GRAVAR O MAGO";
+            return false;
+        }
+    }
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        std::filesystem::remove(temp, ec);
+        error = "NAO DEU P/ PUBLICAR O MAGO";
+        return false;
+    }
+    // Confere relendo: o que ficou no disco e o espelho em memoria.
+    std::ifstream in(path, std::ios::binary);
+    const std::string back((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    destinia_mage::Book check;
+    std::string parseError;
+    if (!in || !destinia_mage::parse(back, check, parseError) ||
+        destinia_mage::serialize(check) != text) {
+        error = "MAGO GRAVADO NAO CONFERE";
+        return false;
+    }
+    return true;
+}
+
+bool ArmImportRuntime::mageSnapshotBefore(std::string &error) {
+#if !DESTINIA_NATIVE_SAFE_SAVE
+    error = "BACKUP DO SAVE INDISPONIVEL NESTA COMPILACAO";
+    return false;
+#else
+    if (mageSnapshotDone_) return true;
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(__APPLE__) || defined(__linux__)
+    localtime_r(&now, &local);
+#else
+    local = *std::localtime(&now);
+#endif
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d",
+                  local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                  local.tm_hour, local.tm_min, local.tm_sec);
+    std::filesystem::path outPath;
+    std::string snapshotError;
+    if (!destinia::savebackup::createSnapshot(
+            dir, stamp, "antes-do-mago",
+            static_cast<int64_t>(now), 72, outPath, snapshotError)) {
+        error = "BACKUP ANTES DO MAGO FALHOU: " + snapshotError;
+        return false;
+    }
+    mageSnapshotDone_ = true;
+    return true;
+#endif
+}
+
+destinia_mage::State ArmImportRuntime::mageState() {
+    using namespace destinia_mage;
+    State state;
+    std::string reason;
+    uint16_t slot = 0;
+    if (!mageGate(reason, slot)) {
+        state.reason = reason;
+        return state;
+    }
+    std::string error;
+    if (!mageLoadBook(error)) {
+        state.reason = error;
+        return state;
+    }
+    uint16_t level = 0, points = 0, baseClass = 0;
+    std::array<uint16_t, 4> attrs{};
+    std::array<uint8_t, kSkillCount> levels{};
+    if (!readBytes(mageGame_ + kMageLevel, &level, 2) ||
+        !readBytes(mageGame_ + kMageAttrs, attrs.data(), 8) ||
+        !readBytes(mageGame_ + kMagePoints, &points, 2) ||
+        !readBytes(mageGame_ + kMageBaseClass, &baseClass, 2) ||
+        !readBytes(mageGame_ + kMageSkills, levels.data(),
+                   kSkillCount)) {
+        state.reason = "PERSONAGEM ILEGIVEL";
+        return state;
+    }
+    state.slot = slot;
+    state.level = level;
+    state.baseClass = baseClass;
+    const Mark &mark = mageBook_.marks[slot];
+    state.isMage = mark.present;
+    state.mageSinceLevel = mark.level;
+    state.mageSinceDate = mark.dateKey;
+    for (int i = 0; i < 4; ++i) state.attrs[i] = attrs[i];
+    state.target = mageAttrs(level);
+    state.skillPoints = points;
+    state.skillsSane = skillRefund(levels, state.skillSpent);
+    state.available = true;
+    return state;
+}
+
+// kind 0 = consagrar, 1 = desfazer.
+bool ArmImportRuntime::mageApply(int kind, std::string &message) {
+    using namespace destinia_mage;
+    State state = mageState();
+    if (const char *blocked =
+            kind == 0 ? canConsecrate(state) : canRevert(state)) {
+        message = blocked;
+        return false;
+    }
+    std::string error;
+    if (!mageSnapshotBefore(error)) {
+        message = error;
+        return false;
+    }
+    std::string reason;
+    uint16_t slot = 0;
+    if (!mageGate(reason, slot) || slot != state.slot) {
+        message = reason.empty() ? "PERSONAGEM MUDOU - REABRA O MAGO"
+                                 : reason;
+        return false;
+    }
+    // Foto da regiao tocada (habilidades..nivel) p/ rollback.
+    const uint32_t regionAt = mageGame_ + kMageSkills;
+    const size_t regionBytes = 0x4900u - kMageSkills;
+    std::vector<uint8_t> before(regionBytes);
+    if (!readBytes(regionAt, before.data(),
+                   static_cast<uint32_t>(regionBytes))) {
+        message = "PERSONAGEM ILEGIVEL";
+        return false;
+    }
+    const Book bookBefore = mageBook_;
+    uint32_t ignored = 0;
+    auto recalc = [&]() {
+        bool ok = invokeArm(mageSetSkill_, 0, 0, 0, ignored);
+        ok = invokeArm(mageCalc_, 0, 0, 0, ignored) && ok;
+        return ok;
+    };
+    auto rollback = [&](const char *why) {
+        writeBytes(regionAt, before.data(),
+                   static_cast<uint32_t>(regionBytes));
+        recalc();
+        mageBook_ = bookBefore;
+        std::string writeError;
+        mageWriteBook(writeError);
+        message = why;
+        return false;
+    };
+    // Identidade primeiro (sidecar antes da memoria, igual ao
+    // resgate das bounties): se o app morrer no meio, a marca e o
+    // snapshot contam a historia e desfazer restaura.
+    if (kind == 0) {
+        mageBook_.marks[slot] =
+            Mark{true, state.baseClass, state.level, mageTodayKey()};
+    } else {
+        mageBook_.marks[slot] = Mark{};
+    }
+    if (!mageWriteBook(error)) {
+        mageBook_ = bookBefore;
+        message = error;
+        return false;
+    }
+    // Escrita original do pergaminho (build 70) com o perfil do
+    // Mago (consagrar) ou o perfil base (desfazer).
+    const std::array<int, 4> target =
+        kind == 0 ? mageAttrs(state.level) : baseAttrs(state.level);
+    std::array<uint8_t, 26> zero{};
+    zero.fill(0);
+    bool wrote =
+        writeBytes(mageGame_ + kMageBonus, zero.data(), zero.size());
+    for (int i = 0; i < 4; ++i) {
+        const uint16_t value = static_cast<uint16_t>(target[i]);
+        wrote = writeBytes(mageGame_ + kMageAttrs + 2u * i, &value,
+                           2) &&
+                wrote;
+    }
+    const uint16_t tail = static_cast<uint16_t>(state.level - 1);
+    wrote = writeBytes(mageGame_ + kMageAttrTail, &tail, 2) && wrote;
+    // Consagrar devolve os pontos gastos (conservacao); desfazer
+    // nao mexe nas habilidades.
+    if (kind == 0 && state.skillSpent > 0) {
+        std::array<uint8_t, kSkillCount> zeroSkills{};
+        zeroSkills.fill(0);
+        const uint16_t points = static_cast<uint16_t>(
+            state.skillPoints + state.skillSpent);
+        wrote = writeBytes(mageGame_ + kMageSkills, zeroSkills.data(),
+                           zeroSkills.size()) &&
+                wrote;
+        wrote = writeBytes(mageGame_ + kMagePoints, &points, 2) &&
+                wrote;
+    }
+    if (!wrote) return rollback("MAGO FALHOU - NADA MUDOU");
+    if (!recalc()) return rollback("MAGO FALHOU - NADA MUDOU");
+    // Confere a memoria antes de gravar o save.
+    State after = mageState();
+    bool applied = after.available && after.isMage == (kind == 0);
+    for (int i = 0; i < 4; ++i)
+        applied = applied && after.attrs[i] >= target[i];
+    if (kind == 0)
+        applied = applied && after.skillSpent == 0 &&
+                  after.skillPoints ==
+                      state.skillPoints + state.skillSpent;
+    if (!applied) return rollback("MAGO NAO CONFERE - NADA MUDOU");
+    // SaveGame original com assinatura conferida, igual ao bau.
+    auto saveSignature = [this]() {
+        std::string signature;
+        const auto dir = stashSaveDir();
+        std::error_code ec;
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec))
+            return signature;
+        std::vector<std::filesystem::path> paths;
+        for (const auto &entry :
+             std::filesystem::directory_iterator(dir, ec))
+            paths.push_back(entry.path());
+        std::sort(paths.begin(), paths.end());
+        for (const auto &path : paths) {
+            const std::string name = path.filename().string();
+            if (name != "msave.dat" &&
+                !(name.rfind("save", 0) == 0 && name.size() > 8 &&
+                  name.compare(name.size() - 4, 4, ".dat") == 0))
+                continue;
+            const auto mtime =
+                std::filesystem::last_write_time(path, ec);
+            signature +=
+                name + ":" +
+                std::to_string(static_cast<uint64_t>(
+                    std::filesystem::file_size(path, ec))) +
+                ":" +
+                std::to_string(static_cast<int64_t>(
+                    mtime.time_since_epoch().count())) +
+                ";";
+        }
+        return signature;
+    };
+    const std::string signatureBefore = saveSignature();
+    if (!invokeArm(mageSaveGame_, slot, 0, 0, ignored) ||
+        saveSignature() == signatureBefore) {
+        // Save nao gravou: volta memoria e marca e tenta gravar o
+        // estado original de novo, p/ disco e memoria concordarem.
+        writeBytes(regionAt, before.data(),
+                   static_cast<uint32_t>(regionBytes));
+        recalc();
+        mageBook_ = bookBefore;
+        std::string writeError;
+        mageWriteBook(writeError);
+        invokeArm(mageSaveGame_, slot, 0, 0, ignored);
+        message = "SAVE NAO GRAVOU - NADA MUDOU";
+        return false;
+    }
+    ++mageCount_;
+    message = kind == 0
+        ? "MAGO CONSAGRADO: " + attrLine(target) + ", +" +
+              std::to_string(state.skillSpent) +
+              " PONTOS P/ MAGIAS"
+        : "MAGO DESFEITO: ATRIBUTOS BASE RESTAURADOS";
+    return true;
+}
+
 bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,
                                      int32_t &mapTilesW,
                                      int32_t &mapTilesH) {

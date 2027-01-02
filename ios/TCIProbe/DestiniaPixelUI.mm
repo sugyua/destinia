@@ -119,6 +119,8 @@ UIImage *DestiniaPixelIcon(NSArray<NSString *> *rows, NSInteger scale) {
         @"b": [UIColor colorWithRed:0.10 green:0.25 blue:0.55 alpha:1],
         @"Y": [UIColor colorWithRed:0.98 green:0.85 blue:0.35 alpha:1],
         @"P": [UIColor colorWithRed:0.56 green:0.28 blue:0.78 alpha:1],
+        @"p": [UIColor colorWithRed:0.32 green:0.16 blue:0.50 alpha:1],
+        @"S": [UIColor colorWithRed:0.92 green:0.72 blue:0.52 alpha:1],
     };
     for (NSUInteger y = 0; y < h; ++y) {
         for (NSUInteger x = 0; x < rows[y].length; ++x) {
@@ -366,6 +368,27 @@ NSArray<NSString *> *DestiniaIconBounty(void) {
         @"DG.......GYOGD",
         @"DGGGGGGGGGGGGD",
         @"DDDDDDDDDDDDDD",
+    ];
+}
+
+// Retrato do Mago (build 72): chapeu pontudo roxo com faixa
+// dourada, rosto, barba branca longa e cajado com orbe azul.
+NSArray<NSString *> *DestiniaIconMage(void) {
+    return @[
+        @".....pp....B..",
+        @"....pppp..BBB.",
+        @"....pPPp.BYBB.",
+        @"...pPPPPp.BBB.",
+        @"..pPPPPPPp.B..",
+        @".ppppppppppGD.",
+        @"..SSSSSS...GD.",
+        @"..SDSSDS...GD.",
+        @"..SSSSSS...GD.",
+        @".WWWWWWWW..GD.",
+        @".WWWWWWWW..GD.",
+        @"..WWWWWW...GD.",
+        @"..pWWWWp...GD.",
+        @".pp....pp..GD.",
     ];
 }
 

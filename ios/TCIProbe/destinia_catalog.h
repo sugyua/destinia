@@ -21,8 +21,11 @@ inline constexpr Rarity raridades[] = {{"COMUM", 0xffff},
                                        {"RARO", 0x041f},
                                        {"EPICO", 0xbb9f},
                                        {"LENDARIO", 0xfc08}};
+// Build 72: MAGO entra com os cajados/robes do catalogo do PC
+// (common/weapons_catalog_defs.h, jobClass 4, IDs 4001-4008 e
+// 4101-4108, nomes em ASCII p/ a fonte pixelada).
 inline constexpr const char *classes[] = {"", "GUERREIRO", "ATIRADOR",
-                                          "LADINO"};
+                                          "LADINO", "MAGO"};
 inline constexpr Item itens[] = {
     {1001, 1, 1, 0, "ESPADA DE MADEIRA", "ESPADA CURTA"},
     {1002, 10, 1, 0, "ESPADA DE FERRO", "ESPADA LONGA"},
@@ -72,14 +75,30 @@ inline constexpr Item itens[] = {
     {3106, 65, 3, 1, "TUNICA ESPECTRAL", "TECIDO ESPIRITUAL"},
     {3107, 80, 3, 1, "VESTES DO VAZIO", "SOMBRA TOXICA"},
     {3108, 100, 3, 1, "MANTO DA MORTE", "VESTIMENTA LENDARIA"},
+    {4001, 1, 4, 0, "CAJADO DE MADEIRA", "CAJADO BASICO"},
+    {4002, 10, 4, 0, "CAJADO DE ACO", "CAJADO SIMPLES"},
+    {4003, 20, 4, 0, "VARINHA DE CRISTAL", "VARINHA MAGICA"},
+    {4004, 35, 4, 0, "BASTAO DE FOGO", "CAJADO IGNEO"},
+    {4005, 50, 4, 0, "ORBE DO VAZIO", "ORBE ARCANO"},
+    {4006, 65, 4, 0, "CAJADO DA TEMPESTADE", "CAJADO ELETRICO"},
+    {4007, 80, 4, 0, "GRIMORIO SOMBRIO", "LIVRO SOMBRIO"},
+    {4008, 100, 4, 0, "CAJADO DO ARQUIMAGO", "ARMA LENDARIA"},
+    {4101, 1, 4, 1, "TUNICA DE APRENDIZ", "TECIDO SIMPLES"},
+    {4102, 10, 4, 1, "VESTES DE LINO", "VESTIMENTA LEVE"},
+    {4103, 20, 4, 1, "MANTO DO ESTUDIOSO", "TECIDO REFORCADO"},
+    {4104, 35, 4, 1, "BATAS DO ERUDITO", "TECIDO RUNICO"},
+    {4105, 50, 4, 1, "VESTES DO ARCANISTA", "VESTES MAGICAS"},
+    {4106, 65, 4, 1, "MANTO DO ELEMENTALISTA", "TECIDO ELEMENTAL"},
+    {4107, 80, 4, 1, "VESTES DO SOMBRA", "VESTES SOMBRIAS"},
+    {4108, 100, 4, 1, "MANTO DO ARQUIMAGO", "VESTIMENTA LENDARIA"},
 };
 inline constexpr int count() { return sizeof(itens) / sizeof(Item) * 5; }
 inline const Item *itemAt(int index) {
-  return index >= 0 && index < 48 ? &itens[index] : nullptr;
+  return index >= 0 && index < 64 ? &itens[index] : nullptr;
 }
 inline std::vector<int> filter(int classe, int categoria) {
   std::vector<int> result;
-  for (int i = 0; i < 48; ++i)
+  for (int i = 0; i < 64; ++i)
     if (itens[i].classe == classe && itens[i].categoria == categoria)
       result.push_back(i);
   return result;
