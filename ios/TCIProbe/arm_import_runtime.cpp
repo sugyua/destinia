@@ -10,7 +10,9 @@
 #include "destinia_single_mode.h"
 #include "stall_watchdog.h"
 #include "portuguese_text.h"
+#if DESTINIA_NATIVE_SAFE_SAVE
 #include "destinia_save_backup.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -1687,6 +1689,12 @@ bool ArmImportRuntime::stashWriteFile(
 }
 
 bool ArmImportRuntime::stashSnapshotBefore(std::string &error) {
+#if !DESTINIA_NATIVE_SAFE_SAVE
+    // Sem o save seguro (teste host do CI) nao ha snapshot da build
+    // 64: o bau nao transfere nada nesta compilacao.
+    error = "BACKUP DO SAVE INDISPONIVEL NESTA COMPILACAO";
+    return false;
+#else
     if (stashSnapshotDone_) return true;
     const auto dir = stashSaveDir();
     if (dir.empty()) {
@@ -1714,6 +1722,7 @@ bool ArmImportRuntime::stashSnapshotBefore(std::string &error) {
     }
     stashSnapshotDone_ = true;
     return true;
+#endif
 }
 
 destinia_stash::State ArmImportRuntime::stashState() {
