@@ -172,11 +172,16 @@ struct CatalogRow {
   for (UIView *v in _panel.subviews)
     [v removeFromSuperview];
   _rows.clear();
-  Caption(_panel, @"CATALOGO", DestiniaOrange(), 3, w / 2, 18);
+  // Build 74: titulo acompanha a aba (antes era sempre CATALOGO,
+  // mesmo no CODEX — parte do "ainda nao tava bom" do PC).
+  Caption(_panel, _tab ? @"CODEX" : @"CATALOGO", DestiniaOrange(), 3,
+          w / 2, 18);
   UIImage *book = DestiniaPixelIcon(DestiniaIconBook(), 2);
+  const CGFloat titleHalf =
+      DestiniaPixelTextWidth(_tab ? @"CODEX" : @"CATALOGO", 3) / 2 + 22;
   for (int sign : {-1, 1}) {
     UIImageView *v = [[UIImageView alloc] initWithImage:book];
-    v.center = CGPointMake(w / 2 + sign * 86, 18);
+    v.center = CGPointMake(w / 2 + sign * titleHalf, 18);
     [_panel addSubview:v];
   }
   DestiniaGameButton *back = [[DestiniaGameButton alloc] initWithTitle:@"VOLTAR"

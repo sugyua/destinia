@@ -303,12 +303,21 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.mageButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.mageButton setTitle:@"MAGO" forState:UIControlStateNormal];
     [self.mageButton addTarget:self action:@selector(requestMage) forControlEvents:UIControlEventTouchUpInside];
+    // Build 74: a fileira nasce VISIVEL. Antes nascia escondida atras do
+    // toggle de diagnostico (tela de telemetria) e no celular o CODEX
+    // (e o resto) simplesmente nao aparecia p/ o Marcio. Quem esconder
+    // pelo toggle tem a escolha salva e respeitada nas proximas aberturas.
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    const BOOL rowVisible=[defaults objectForKey:@"destinia.hostRow.visible"]
+        ? [defaults boolForKey:@"destinia.hostRow.visible"] : YES;
     for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton,self.mageButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:10];
+        button.titleLabel.adjustsFontSizeToFitWidth=YES;
+        button.titleLabel.minimumScaleFactor=0.65;
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
         button.layer.cornerRadius=5;
-        button.hidden=YES;
+        button.hidden=!rowVisible;
         [self.view addSubview:button];
     }
     // Build 35 (Fase 0): status da telemetria sempre visivel na tela, com
@@ -390,19 +399,51 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        // Build 72: 13 botoes (entra o MAGO), larguras e gap
-        // apertados p/ a fileira nao crescer (630 contra 612 da
-        // build 71, dentro da safe area).
+        // Build 74: 13 botoes sempre dentro da safe area. Largura
+        // natural 608 (560 + gaps); se a safe area for mais estreita,
+        // as larguras encolhem proporcionalmente (fonte acompanha) e,
+        // abaixo de 520 pt uteis, quebra em duas fileiras (7 + 6) —
+        // nenhum botao fora da tela nem cortado, CODEX incluido.
         UIButton *rowButtons[13]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton,self.stashButton,self.resetButton,self.bountyButton,self.mageButton};
         const CGFloat rowWidths[13]={42,42,54,48,38,44,44,44,44,34,44,42,40};
         const CGFloat rowGap=4;
-        CGFloat totalWidth=-rowGap;
-        for (int i=0;i<13;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
-        CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<13;++i) {
-            if (rowButtons[i].hidden) continue;
-            rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
-            x+=rowWidths[i]+rowGap;
+        const CGFloat usable=MAX(200,safe.size.width-16);
+        int visibleCount=0;
+        CGFloat naturalWidth=-rowGap;
+        for (int i=0;i<13;++i) if (!rowButtons[i].hidden) {
+            ++visibleCount;
+            naturalWidth+=rowWidths[i]+rowGap;
+        }
+        const BOOL twoRows=visibleCount>7 && usable<520;
+        const int perRow=twoRows ? (visibleCount+1)/2 : visibleCount;
+        int index=0;
+        for (int row=0;row<2;++row) {
+            const int inRow=MIN(perRow,visibleCount-index);
+            if (inRow<=0) break;
+            // Largura natural so dos botoes desta fileira.
+            CGFloat rowNatural=-rowGap;
+            int seen=0;
+            for (int i=0;i<13 && seen<index+inRow;++i) {
+                if (rowButtons[i].hidden) continue;
+                if (seen>=index) rowNatural+=rowWidths[i]+rowGap;
+                ++seen;
+            }
+            const CGFloat scale=rowNatural>usable ? usable/rowNatural : 1;
+            CGFloat x=CGRectGetMidX(safe)-rowNatural*scale/2;
+            seen=0;
+            for (int i=0;i<13 && seen<index+inRow;++i) {
+                if (rowButtons[i].hidden) continue;
+                if (seen>=index) {
+                    const CGFloat w=floor(rowWidths[i]*scale);
+                    rowButtons[i].frame=CGRectMake(
+                        x,buttonY+row*44,w,40);
+                    [self.view bringSubviewToFront:rowButtons[i]];
+                    x+=w+rowGap*scale;
+                }
+                ++seen;
+            }
+            index+=inRow;
+            if (!twoRows) break;
         }
     }
     self.statusLabel.frame=CGRectMake(
@@ -1149,6 +1190,10 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
     for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton,_controller.stashButton,_controller.resetButton,_controller.bountyButton,_controller.mageButton]) button.hidden=!visible;
+    // Build 74: escolha salva; padrao (sem chave) e fileira visivel.
+    [[NSUserDefaults standardUserDefaults]
+        setBool:visible forKey:@"destinia.hostRow.visible"];
+    [_controller.view setNeedsLayout];
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
