@@ -31,5 +31,21 @@ int main() {
     assert(std::fabs(destiniaSoundLevelToVolume(3)-0.6f)<0.001f);
     assert(destiniaSoundLevelToVolume(-3)==0.0f);
     assert(destiniaSoundLevelToVolume(99)==1.0f);
+    // Build 73: setSoundVolume(canal, nivel, maximo) — o nivel e o
+    // argumento do meio e o terceiro e o maximo (constante 5 na .so).
+    // Normalizar pelo maximo, nunca ler o maximo como nivel.
+    assert(destiniaSoundLevelToVolume(0,5)==0.0f);
+    assert(std::fabs(destiniaSoundLevelToVolume(1,5)-0.2f)<0.001f);
+    assert(std::fabs(destiniaSoundLevelToVolume(3,5)-0.6f)<0.001f);
+    assert(destiniaSoundLevelToVolume(5,5)==1.0f);
+    assert(destiniaSoundLevelToVolume(9,5)==1.0f);
+    assert(destiniaSoundLevelToVolume(-1,5)==0.0f);
+    assert(std::fabs(destiniaSoundLevelToVolume(5,10)-0.5f)<0.001f);
+    assert(std::fabs(destiniaSoundLevelToVolume(3,0)-0.6f)<0.001f);
+    assert(destiniaSoundLevelToScale5(3,5)==3);
+    assert(destiniaSoundLevelToScale5(5,10)==3);
+    assert(destiniaSoundLevelToScale5(0,5)==0);
+    assert(destiniaSoundLevelToScale5(99,5)==5);
+    assert(kDefaultSoundLevel==3);
     return 0;
 }

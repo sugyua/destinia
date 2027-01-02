@@ -585,6 +585,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
     std::atomic<uint32_t> _bridgeLastFrame;
     std::atomic<uint64_t> _bridgeFrameHash;
     std::atomic<uint32_t> _bridgeProfileEvery;
+    unsigned _lastSoundVolumeSequence; // build 73: log SOUND_VOLUME
     std::atomic<double> _bridgeRegionMs[7];
     std::atomic<uint64_t> _bridgeRegionCalls[7];
 }
@@ -803,6 +804,23 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         _diagnosticLog.add([slowProfile UTF8String]);
         [_bridge logLine:slowProfile];
         NSLog(@"%@",slowProfile);
+    }
+    // Build 73: evidencia dos argumentos reais de setSoundVolume
+    // (canal, nivel, maximo) na ponte, fora do caminho do quadro:
+    // so le atomicos 1x por quadro e loga quando muda.
+    {
+        const auto call=destinia::SoundManager::shared().lastGameVolumeCall();
+        if (call.sequence!=_lastSoundVolumeSequence) {
+            _lastSoundVolumeSequence=call.sequence;
+            NSString *entry=[NSString stringWithFormat:
+                @"SOUND_VOLUME seq=%u channel=%d level=%d max=%d music=%d effects=%d",
+                call.sequence,call.channel,call.level,call.maxLevel,
+                destinia::SoundManager::shared().musicLevel(),
+                destinia::SoundManager::shared().effectsLevel()];
+            _diagnosticLog.add([entry UTF8String]);
+            [_bridge logLine:entry];
+            NSLog(@"%@",entry);
+        }
     }
     const auto prepared=std::chrono::steady_clock::now();
     const double armMs=std::chrono::duration<double,std::milli>(

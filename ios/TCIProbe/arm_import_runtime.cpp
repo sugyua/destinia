@@ -5611,21 +5611,28 @@ void ArmImportRuntime::dispatchJni(uint32_t address) {
         // Fase 2: som nativo. Os outros metodos (vibracao, anuncios,
         // compras, log) continuam ignorados como antes.
         // Convencao JNI: R0=env, R1=clazz, R2=methodID, R3=1o argumento,
-        // resto na pilha. Igual ao host Windows (host/main.cpp, J(141)):
-        // playSound(id) com id em R3; setSoundVolume(ch, ?, level) com
-        // ch em R3 e level na pilha em SP+4.
+        // resto na pilha. playSound(id) com id em R3.
+        // Build 73 (bug do volume, causa provada na desmontagem da .so):
+        // setSoundVolume(ch, level, maxLevel) — Sound_setVolume (0xe528)
+        // grava o nivel em [sp] e a constante 5 em [sp,#4]. Ate a 72
+        // este dispatch (e o host Windows) lia SP+4 como nivel, sempre
+        // 5: volume sempre no maximo e o menu do jogo nao mudava nada.
+        // O jogo manda na abertura (MMain_create: canal 0 = efeitos,
+        // canal 1 = musica) e ao mexer no menu de opcoes.
 #if DESTINIA_NATIVE_SOUND
         if (c==5) { // playSound
             SoundManager::shared().playSound(static_cast<int>(d));
-        } else if (c==6) { // setSoundVolume
+        } else if (c==6) { // setSoundVolume(ch, level, maxLevel)
             uint32_t sp=0;
-            uint32_t level=5;
+            uint32_t level=3,maxLevel=5;
             if (readReg(UC_ARM_REG_SP,sp)) {
-                uint32_t stackLevel=0;
-                if (readBytes(sp+4,&stackLevel,4)) level=stackLevel;
+                uint32_t stackValue=0;
+                if (readBytes(sp,&stackValue,4)) level=stackValue;
+                if (readBytes(sp+4,&stackValue,4)) maxLevel=stackValue;
             }
             SoundManager::shared().setVolume(
-                static_cast<int>(d),static_cast<int>(level));
+                static_cast<int>(d),static_cast<int>(level),
+                static_cast<int>(maxLevel));
         }
 #endif
         writeResult=false;

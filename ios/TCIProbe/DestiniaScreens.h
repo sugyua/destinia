@@ -61,9 +61,9 @@
 @end
 
 // Tela (c): configuracoes.
-// Volumes de musica e efeitos (0-5, mesma escala do jogo): ficam DESLIGADOS
-// ate a integracao do som nativo (Fase 2) — nao ha gerenciador de som neste
-// ramo. Os valores mostrados sao os padroes (5/5) que a Fase 2 vai ler.
+// Volumes de musica e efeitos (0-5, mesma escala do jogo, padrao 3/3):
+// sliders LIGADOS como reserva (build 73); o menu do proprio jogo manda
+// de verdade e atualiza os mesmos valores persistidos.
 @interface DestiniaSettingsScreen : DestiniaScreenBase
 @property (nonatomic,assign) BOOL metricsVisible;
 @property (nonatomic,copy,nullable) void (^metricsVisibleChanged)(BOOL visible);

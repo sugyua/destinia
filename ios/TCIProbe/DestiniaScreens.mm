@@ -1,6 +1,7 @@
 #import "DestiniaScreens.h"
 #import "DestiniaCloudTelemetry.h"
 #include "destinia_settings.h"
+#include "DestiniaSound.h"
 
 // Implementacao das telas nativas (Fase 5).
 //
@@ -321,7 +322,7 @@
     [super viewDidLoad];
     [self setupScreenWithTitle:@"Ajustes"];
     [self addLabelWithText:@"SOM" font:[UIFont boldSystemFontOfSize:14]];
-    [self addLabelWithText:@"O som nativo (Fase 2) ainda nao esta integrado neste ramo. Os controles abaixo estao desligados e mostram os valores padrao (5 = maximo). Quando a Fase 2 chegar, o som comeca nesses valores."
+    [self addLabelWithText:@"Musica e efeitos de 0 a 5 (padrao 3). O menu de opcoes do proprio jogo tambem manda aqui e o nivel fica salvo entre aberturas; estes controles sao a reserva e valem na hora."
                       font:[UIFont systemFontOfSize:13]];
     UILabel *musicValueLabel = nil;
     _musicSlider = [self addVolumeRowWithTitle:@"Musica" value:[self storedVolumeForKey:DESTINIA_SETTINGS_MUSIC_VOLUME_KEY] valueLabel:&musicValueLabel];
@@ -329,11 +330,19 @@
     UILabel *effectsValueLabel = nil;
     _effectsSlider = [self addVolumeRowWithTitle:@"Efeitos" value:[self storedVolumeForKey:DESTINIA_SETTINGS_EFFECTS_VOLUME_KEY] valueLabel:&effectsValueLabel];
     _effectsValueLabel = effectsValueLabel;
-    // Desligados ate a integracao da Fase 2 (nao ha gerenciador de som aqui).
-    _musicSlider.enabled = NO;
-    _musicSlider.alpha = 0.5;
-    _effectsSlider.enabled = NO;
-    _effectsSlider.alpha = 0.5;
+    // Build 73: sliders ligados como reserva. Mostram o nivel atual do
+    // gerenciador de som (que o menu do jogo tambem atualiza) e mexer
+    // aqui aplica na hora e persiste nas mesmas chaves.
+    _musicSlider.value = (float)destinia::SoundManager::shared().musicLevel();
+    _musicValueLabel.text = [NSString stringWithFormat:@"%d",
+        destinia::SoundManager::shared().musicLevel()];
+    _effectsSlider.value = (float)destinia::SoundManager::shared().effectsLevel();
+    _effectsValueLabel.text = [NSString stringWithFormat:@"%d",
+        destinia::SoundManager::shared().effectsLevel()];
+    [_musicSlider addTarget:self action:@selector(musicSliderChanged:)
+           forControlEvents:UIControlEventValueChanged];
+    [_effectsSlider addTarget:self action:@selector(effectsSliderChanged:)
+             forControlEvents:UIControlEventValueChanged];
     [self addLabelWithText:@"TELA" font:[UIFont boldSystemFontOfSize:14]];
     _metricsSwitch = [self addSwitchRowWithTitle:@"Mostrar metricas na tela (FPS)" initialValue:self.metricsVisible action:@selector(metricsSwitchChanged:)];
     _nativeSwitch = [self addSwitchRowWithTitle:@"Usar telas nativas" initialValue:[self nativeScreensEnabled] action:@selector(nativeSwitchChanged:)];
@@ -349,6 +358,22 @@
     [self addLabelWithText:@"Destinia iOS 0.5.7 — telas nativas (Fase 5).\nO jogo continua a 16 FPS. Abrir uma tela pausa o jogo; ao fechar, o jogo volta sem perder o save."
                       font:[UIFont systemFontOfSize:13]];
     [self addCloseButton];
+}
+
+- (void)musicSliderChanged:(UISlider *)slider {
+    NSInteger level = destinia::DestiniaSettings::clampVolume(
+        (int)lroundf(slider.value));
+    slider.value = (float)level;
+    _musicValueLabel.text = [NSString stringWithFormat:@"%ld", (long)level];
+    destinia::SoundManager::shared().setVolume(1, (int)level, 5);
+}
+
+- (void)effectsSliderChanged:(UISlider *)slider {
+    NSInteger level = destinia::DestiniaSettings::clampVolume(
+        (int)lroundf(slider.value));
+    slider.value = (float)level;
+    _effectsValueLabel.text = [NSString stringWithFormat:@"%ld", (long)level];
+    destinia::SoundManager::shared().setVolume(0, (int)level, 5);
 }
 
 - (UISlider *)addVolumeRowWithTitle:(NSString *)title value:(NSInteger)value valueLabel:(UILabel **)outLabel {
