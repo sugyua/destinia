@@ -409,6 +409,44 @@ static int destinia_probe_impl(
                     throw std::runtime_error(
                         "Falha no bau compartilhado: "+runtimeError);
             }
+            // Build 70: reset de atributos/habilidades (5.000 G
+            // cada, regra do PC, escrita original). Simbolos pelo
+            // nome; qualquer um ausente desliga so o reset (a tela
+            // avisa). Game/GameCanvas obrigatorios, igual ao bau.
+            {
+                std::map<std::string,uint32_t> resetSymbols;
+                for (size_t i=0;i<image.symbols.size();++i) {
+                    if (image.symbols[i].shndx!=0 &&
+                        (image.names[i]=="Game" ||
+                         image.names[i]=="GameCanvas" ||
+                         image.names[i]=="GameCanvas_SaveGame" ||
+                         image.names[i]=="GameUI_calcHeroStat" ||
+                         image.names[i]=="GameUI_setSkillData" ||
+                         image.names[i]=="getMyGold" ||
+                         image.names[i]=="setMyGold"))
+                        resetSymbols[image.names[i]]=
+                            static_cast<uint32_t>(base)+
+                            image.symbols[i].value;
+                }
+                auto resetSymbolOrZero=[&](const char *name)->uint32_t{
+                    const auto it=resetSymbols.find(name);
+                    return it==resetSymbols.end()?0:it->second;
+                };
+                if (!resetSymbols.count("Game") ||
+                    !resetSymbols.count("GameCanvas") ||
+                    !runtime->enableReset(
+                        static_cast<uint32_t>(base),
+                        resetSymbols["Game"],
+                        resetSymbols["GameCanvas"],
+                        resetSymbolOrZero("GameCanvas_SaveGame"),
+                        resetSymbolOrZero("GameUI_calcHeroStat"),
+                        resetSymbolOrZero("GameUI_setSkillData"),
+                        resetSymbolOrZero("getMyGold"),
+                        resetSymbolOrZero("setMyGold"),
+                        runtimeError))
+                    throw std::runtime_error(
+                        "Falha no reset: "+runtimeError);
+            }
 #if defined(DESTINIA_NATIVE_GFX)
             const bool nativeFillEnabled=true;
             const bool nativeSpriteEnabled=true;
@@ -1429,6 +1467,27 @@ extern "C" int destinia_game_stash_transfer(
     std::string result;
     const bool ok = activeGame->runtime->stashTransfer(
         deposit != 0, index, result);
+    std::snprintf(message, capacity, "%s", result.c_str());
+    return ok ? 1 : 0;
+}
+
+// Build 70: estado do reset p/ a tela SANTUARIO DO PODER
+// (destinia_reset::State via void*, lido na fila do jogo).
+extern "C" int destinia_game_reset_state(void *outState) {
+    if (!activeGame || !activeGame->runtime || !outState) return 0;
+    *static_cast<destinia_reset::State *>(outState) =
+        activeGame->runtime->resetState();
+    return 1;
+}
+
+// Build 70: aplica o reset (kind 0 atributos, 1 habilidades) na
+// fila do jogo, com snapshot antes, cobranca conferida e rollback.
+extern "C" int destinia_game_reset_apply(
+    int kind, char *message, size_t capacity) {
+    if (!activeGame || !activeGame->runtime || !message || !capacity)
+        return 0;
+    std::string result;
+    const bool ok = activeGame->runtime->resetApply(kind, result);
     std::snprintf(message, capacity, "%s", result.c_str());
     return ok ? 1 : 0;
 }

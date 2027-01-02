@@ -2080,6 +2080,322 @@ bool ArmImportRuntime::stashTransfer(bool deposit, int index,
     return true;
 }
 
+
+// Build 70: reset de atributos/habilidades (SANTUARIO DO PODER,
+// item 8 de 10). Regra do PC (0.11.0): 5.000 G por reset, no Mago
+// dos Bosses; aqui mora na fileira existente (botao RESET), tela
+// Gamevil com confirmacao em 2 toques. A rotina do PC
+// (common/stat_reset.h) foi desativada na 0.17.4 por nao restaurar
+// os pontos, entao a escrita e a ORIGINAL do jogo, provada
+// desmontando libdestinia_jni.so (Thumb):
+//
+// - ATRIBUTOS (pergaminho "Stat Reset Scroll", uso de item em
+//   MainMenu_mKeyPressed): memset(Game+0x48d4, 0, 26) zera bonus
+//   de equipamento/derivados, FOR=DES=VIT=INT=nivel+10
+//   (Game+0x48ba..0x48c0), Game+0x48c2=nivel-1, depois
+//   GameUI_calcHeroStat e GameCanvas_SaveGame. Nao ha pontos de
+//   atributo: subir de nivel soma +1 nos quatro
+//   (GameCanvas_gainExpProc), entao o reset iguala no teto do
+//   nivel, igual ao pergaminho original.
+// - HABILIDADES (especialidades): niveis em 28 bytes
+//   Game+0x489e..0x48b9, pontos livres em Game+0x48ee (+1 a cada
+//   nivel par). Reset zera os bytes e devolve a soma aos pontos
+//   livres (gasto+livre conservado), depois GameUI_setSkillData,
+//   GameUI_calcHeroStat e SaveGame.
+//
+// Transacao na fila do jogo, tela aberta e jogo pausado, igual ao
+// bau da 69: snapshot da build 64 (antes-do-reset) antes do 1o
+// reset da sessao; foto da regiao tocada p/ rollback; aplica,
+// recalcula e confere a memoria; so entao cobra os 5.000 G
+// (setMyGold conferido via getMyGold) e grava pelo SaveGame
+// original com assinatura dos saves conferida. Qualquer falha:
+// rollback de memoria + ouro devolvido + recalc, nada muda.
+// Nada novo no caminho do quadro.
+namespace {
+constexpr uint32_t kResetSkills = 0x489eu;   // 28 bytes de nivel
+constexpr uint32_t kResetAttrs = 0x48bau;    // FOR/DES/VIT/INT
+constexpr uint32_t kResetAttrTail = 0x48c2u; // nivel-1 no original
+constexpr uint32_t kResetBonus = 0x48d4u;    // bonus/derivados
+constexpr uint32_t kResetPoints = 0x48eeu;   // pontos livres
+constexpr uint32_t kResetLevel = 0x48fau;
+constexpr uint32_t kResetHp = 0x48f4u;
+} // namespace
+
+bool ArmImportRuntime::enableReset(uint32_t imageBase,
+                                   uint32_t gameAddress,
+                                   uint32_t canvasAddress,
+                                   uint32_t saveGameAddress,
+                                   uint32_t calcHeroStatAddress,
+                                   uint32_t setSkillDataAddress,
+                                   uint32_t getGoldAddress,
+                                   uint32_t setGoldAddress,
+                                   std::string &error) {
+    if (!imageBase || !gameAddress || !canvasAddress) {
+        error = "Reset: simbolos Game/GameCanvas ausentes";
+        return false;
+    }
+    if (gameAddress - imageBase != 0x77ee0u) {
+        error = "Reset: layout ARM incompativel (Game)";
+        return false;
+    }
+    resetBase_ = imageBase;
+    resetGame_ = gameAddress;
+    resetCanvas_ = canvasAddress;
+    // Simbolo ausente nao derruba o jogo: o reset fica indisponivel
+    // e a tela avisa (sem escrita original nao ha reset seguro).
+    resetSaveGame_ = saveGameAddress;
+    resetCalc_ = calcHeroStatAddress;
+    resetSetSkill_ = setSkillDataAddress;
+    resetGetGold_ = getGoldAddress;
+    resetSetGold_ = setGoldAddress;
+    return true;
+}
+
+bool ArmImportRuntime::resetGate(std::string &reason, uint16_t &slot) {
+    slot = 0;
+    if (!resetGame_ || !resetAvailable()) {
+        reason = "RESET INDISPONIVEL NESTA BUILD";
+        return false;
+    }
+    uint32_t canvasPtr = 0, canvas = 0;
+    uint16_t mode = 0, busy = 0;
+    if (!readBytes(resetBase_ + 0x44240u, &canvasPtr, 4) ||
+        !readBytes(canvasPtr, &canvas, 4) || canvas != resetCanvas_ ||
+        !readBytes(resetGame_ + 0x4854u, &mode, 2) || mode != 0 ||
+        !readBytes(resetGame_ + 0x4866u, &busy, 2) || busy != 0) {
+        reason = "ABRA O RESET DURANTE O JOGO";
+        return false;
+    }
+    int16_t curHp = 0;
+    if (!readBytes(resetGame_ + kResetHp, &curHp, 2) || curHp <= 0) {
+        reason = "PERSONAGEM MORTO";
+        return false;
+    }
+    if (!readBytes(resetGame_ + 0x4886u, &slot, 2) || slot > 9) {
+        reason = "PERSONAGEM NAO CARREGADO";
+        return false;
+    }
+    return true;
+}
+
+destinia_reset::State ArmImportRuntime::resetState() {
+    using namespace destinia_reset;
+    State state;
+    std::string reason;
+    uint16_t slot = 0;
+    if (!resetGate(reason, slot)) {
+        state.reason = reason;
+        return state;
+    }
+    uint16_t level = 0, points = 0;
+    std::array<uint16_t, 4> attrs{};
+    std::array<uint8_t, kSkillCount> levels{};
+    if (!readBytes(resetGame_ + kResetLevel, &level, 2) ||
+        !readBytes(resetGame_ + kResetAttrs, attrs.data(), 8) ||
+        !readBytes(resetGame_ + kResetPoints, &points, 2) ||
+        !readBytes(resetGame_ + kResetSkills, levels.data(),
+                   kSkillCount)) {
+        state.reason = "PERSONAGEM ILEGIVEL";
+        return state;
+    }
+    state.level = level;
+    state.attrTarget = level + 10;
+    for (int i = 0; i < 4; ++i) state.attrs[i] = attrs[i];
+    state.skillPoints = points;
+    state.skillsSane = skillRefund(levels, state.skillSpent);
+    uint32_t balance = 0;
+    if (invokeArm(resetGetGold_, 0, 0, 0, balance) &&
+        balance <= 0x7fffffffu)
+        state.gold = static_cast<int>(balance);
+    state.available = true;
+    return state;
+}
+
+bool ArmImportRuntime::resetSnapshotBefore(std::string &error) {
+#if !DESTINIA_NATIVE_SAFE_SAVE
+    error = "BACKUP DO SAVE INDISPONIVEL NESTA COMPILACAO";
+    return false;
+#else
+    if (resetSnapshotDone_) return true;
+    const auto dir = stashSaveDir();
+    if (dir.empty()) {
+        error = "PASTA DO SAVE INDISPONIVEL";
+        return false;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(__APPLE__) || defined(__linux__)
+    localtime_r(&now, &local);
+#else
+    local = *std::localtime(&now);
+#endif
+    char stamp[32];
+    std::snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d",
+                  local.tm_year + 1900, local.tm_mon + 1, local.tm_mday,
+                  local.tm_hour, local.tm_min, local.tm_sec);
+    std::filesystem::path outPath;
+    std::string snapshotError;
+    if (!destinia::savebackup::createSnapshot(
+            dir, stamp, "antes-do-reset",
+            static_cast<int64_t>(now), 70, outPath, snapshotError)) {
+        error = "BACKUP ANTES DO RESET FALHOU: " + snapshotError;
+        return false;
+    }
+    resetSnapshotDone_ = true;
+    return true;
+#endif
+}
+
+bool ArmImportRuntime::resetApply(int kind, std::string &message) {
+    using namespace destinia_reset;
+    State state = resetState();
+    if (const char *blocked = canReset(state, kind)) {
+        message = blocked;
+        return false;
+    }
+    std::string error;
+    if (!resetSnapshotBefore(error)) {
+        message = error;
+        return false;
+    }
+    std::string reason;
+    uint16_t slot = 0;
+    if (!resetGate(reason, slot)) {
+        message = reason;
+        return false;
+    }
+    // Foto da regiao tocada (habilidades..nivel) p/ rollback.
+    const uint32_t regionAt = resetGame_ + kResetSkills;
+    const size_t regionBytes = 0x4900u - kResetSkills;
+    std::vector<uint8_t> before(regionBytes);
+    if (!readBytes(regionAt, before.data(),
+                   static_cast<uint32_t>(regionBytes))) {
+        message = "PERSONAGEM ILEGIVEL";
+        return false;
+    }
+    uint32_t ignored = 0;
+    auto recalc = [&]() {
+        bool ok = true;
+        if (kind == 1)
+            ok = invokeArm(resetSetSkill_, 0, 0, 0, ignored) && ok;
+        ok = invokeArm(resetCalc_, 0, 0, 0, ignored) && ok;
+        return ok;
+    };
+    auto rollback = [&](const char *why) {
+        writeBytes(regionAt, before.data(),
+                   static_cast<uint32_t>(regionBytes));
+        uint32_t balance = 0;
+        if (invokeArm(resetGetGold_, 0, 0, 0, balance) &&
+            balance != static_cast<uint32_t>(state.gold))
+            invokeArm(resetSetGold_,
+                      static_cast<uint32_t>(state.gold), 0, 0, ignored);
+        recalc();
+        message = why;
+        return false;
+    };
+    // Aplica a escrita original.
+    if (kind == 0) {
+        std::array<uint8_t, 26> zero{};
+        zero.fill(0);
+        const uint16_t target =
+            static_cast<uint16_t>(state.attrTarget);
+        const uint16_t tail =
+            static_cast<uint16_t>(state.level - 1);
+        bool wrote = writeBytes(resetGame_ + kResetBonus, zero.data(),
+                                zero.size());
+        for (int i = 0; i < 4; ++i)
+            wrote = writeBytes(resetGame_ + kResetAttrs + 2u * i,
+                               &target, 2) && wrote;
+        wrote = writeBytes(resetGame_ + kResetAttrTail, &tail, 2) &&
+                wrote;
+        if (!wrote) return rollback("RESET FALHOU - NADA MUDOU");
+    } else {
+        std::array<uint8_t, kSkillCount> zero{};
+        zero.fill(0);
+        const uint16_t points = static_cast<uint16_t>(
+            state.skillPoints + state.skillSpent);
+        if (!writeBytes(resetGame_ + kResetSkills, zero.data(),
+                        zero.size()) ||
+            !writeBytes(resetGame_ + kResetPoints, &points, 2))
+            return rollback("RESET FALHOU - NADA MUDOU");
+    }
+    if (!recalc()) return rollback("RESET FALHOU - NADA MUDOU");
+    // Confere a memoria antes de cobrar.
+    State after = resetState();
+    bool applied = after.available;
+    if (kind == 0) {
+        // Total = base (nivel+10) + bonus de equipamento (>= 0 no
+        // caminho normal); nunca abaixo do alvo.
+        for (int i = 0; i < 4; ++i)
+            applied = applied && after.attrs[i] >= state.attrTarget;
+    } else {
+        applied = applied && after.skillSpent == 0 &&
+                  after.skillPoints ==
+                      state.skillPoints + state.skillSpent;
+    }
+    if (!applied) return rollback("RESET NAO CONFERE - NADA MUDOU");
+    // Cobra so depois de aplicar e conferir.
+    uint32_t balance = 0;
+    if (!invokeArm(resetSetGold_,
+                   static_cast<uint32_t>(state.gold - kGoldCost), 0, 0,
+                   ignored) ||
+        !invokeArm(resetGetGold_, 0, 0, 0, balance) ||
+        balance != static_cast<uint32_t>(state.gold - kGoldCost))
+        return rollback("COBRANCA FALHOU - NADA MUDOU");
+    // SaveGame original com assinatura conferida, igual ao bau.
+    auto saveSignature = [this]() {
+        std::string signature;
+        const auto dir = stashSaveDir();
+        std::error_code ec;
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec))
+            return signature;
+        std::vector<std::filesystem::path> paths;
+        for (const auto &entry :
+             std::filesystem::directory_iterator(dir, ec))
+            paths.push_back(entry.path());
+        std::sort(paths.begin(), paths.end());
+        for (const auto &path : paths) {
+            const std::string name = path.filename().string();
+            if (name != "msave.dat" &&
+                !(name.rfind("save", 0) == 0 && name.size() > 8 &&
+                  name.compare(name.size() - 4, 4, ".dat") == 0))
+                continue;
+            const auto mtime =
+                std::filesystem::last_write_time(path, ec);
+            signature +=
+                name + ":" +
+                std::to_string(static_cast<uint64_t>(
+                    std::filesystem::file_size(path, ec))) +
+                ":" +
+                std::to_string(static_cast<int64_t>(
+                    mtime.time_since_epoch().count())) +
+                ";";
+        }
+        return signature;
+    };
+    const std::string signatureBefore = saveSignature();
+    if (!invokeArm(resetSaveGame_, slot, 0, 0, ignored) ||
+        saveSignature() == signatureBefore) {
+        // Save nao gravou: volta memoria e ouro e tenta gravar o
+        // estado original de novo, p/ disco e memoria concordarem.
+        writeBytes(regionAt, before.data(),
+                   static_cast<uint32_t>(regionBytes));
+        invokeArm(resetSetGold_, static_cast<uint32_t>(state.gold), 0,
+                  0, ignored);
+        recalc();
+        invokeArm(resetSaveGame_, slot, 0, 0, ignored);
+        message = "SAVE NAO GRAVOU - NADA MUDOU";
+        return false;
+    }
+    ++resetCount_;
+    message = kind == 0
+        ? "ATRIBUTOS RESETADOS: TODOS " +
+              std::to_string(state.attrTarget) + " (-5.000 G)"
+        : "HABILIDADES RESETADAS: +" +
+              std::to_string(state.skillSpent) + " PONTOS (-5.000 G)";
+    return true;
+}
+
 bool ArmImportRuntime::readCameraMap(int32_t &camX, int32_t &camY,
                                      int32_t &mapTilesW,
                                      int32_t &mapTilesH) {

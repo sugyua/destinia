@@ -7,6 +7,7 @@
 #include "destinia_quest_tracker.h"
 #include "destinia_teleport.h"
 #include "destinia_stash.h"
+#include "destinia_reset.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -137,6 +138,31 @@ public:
     // (nada muda quando devolve false: rollback completo).
     bool stashTransfer(bool deposit, int index, std::string &message);
     uint64_t stashTransfers() const { return stashTransfers_; }
+    // Build 70: reset de atributos/habilidades (SANTUARIO DO
+    // PODER, 5.000 G cada, regra do PC) com a escrita original do
+    // jogo provada no binario: atributos = pergaminho original
+    // (bonus zerado, FOR/DES/VIT/INT=nivel+10, 0x48c2=nivel-1,
+    // calcHeroStat), habilidades = 28 bytes zerados com a soma
+    // devolvida aos pontos livres (0x48ee), setSkillData +
+    // calcHeroStat. Transacao na fila do jogo: snapshot da build
+    // 64 antes do 1o reset da sessao, ouro cobrado so depois de
+    // aplicar e conferir, SaveGame original com assinatura
+    // conferida; falha = rollback de memoria e ouro. Simbolo
+    // ausente desliga so o reset (a tela avisa), nunca o jogo.
+    bool enableReset(uint32_t imageBase, uint32_t gameAddress,
+                     uint32_t canvasAddress, uint32_t saveGameAddress,
+                     uint32_t calcHeroStatAddress,
+                     uint32_t setSkillDataAddress,
+                     uint32_t getGoldAddress, uint32_t setGoldAddress,
+                     std::string &error);
+    bool resetAvailable() const {
+        return resetSaveGame_ && resetCalc_ && resetSetSkill_ &&
+               resetGetGold_ && resetSetGold_;
+    }
+    destinia_reset::State resetState();
+    // kind 0 = atributos, 1 = habilidades.
+    bool resetApply(int kind, std::string &message);
+    uint64_t resetCount() const { return resetCount_; }
     uint64_t wideViewportRejects() const { return wideRejects_; }
     bool enableNativeSpriteColumn(uint32_t imageBase, std::string &error);
     bool enableNativeDodge16(uint32_t imageBase, std::string &error);
@@ -295,6 +321,9 @@ private:
                         std::string &error);
     bool stashSnapshotBefore(std::string &error);
     std::filesystem::path stashSaveDir() const;
+    // Build 70: gate/estado/snapshot do reset (fila do jogo).
+    bool resetGate(std::string &reason, uint16_t &slot);
+    bool resetSnapshotBefore(std::string &error);
     bool invokeArm(uint32_t address, uint32_t a0, uint32_t a1,
                    uint32_t a2, uint32_t &result);
     static void onWideCameraWrite(uc_engine *, uint64_t, uint32_t, void *);
@@ -539,6 +568,17 @@ private:
     uint32_t stashSaveGame_ = 0;
     bool stashSnapshotDone_ = false;
     uint64_t stashTransfers_ = 0;
+    // Build 70: reset atributos/habilidades.
+    uint32_t resetBase_ = 0;
+    uint32_t resetGame_ = 0;
+    uint32_t resetCanvas_ = 0;
+    uint32_t resetSaveGame_ = 0;
+    uint32_t resetCalc_ = 0;
+    uint32_t resetSetSkill_ = 0;
+    uint32_t resetGetGold_ = 0;
+    uint32_t resetSetGold_ = 0;
+    bool resetSnapshotDone_ = false;
+    uint64_t resetCount_ = 0;
     std::vector<uint8_t> potionTable_;
     bool potionTableTried_ = false;
     uint32_t wideImageBase_ = 0;
