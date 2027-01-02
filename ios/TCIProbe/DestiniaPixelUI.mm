@@ -328,6 +328,25 @@ NSArray<NSString *> *DestiniaIconChest(void) {
     ];
 }
 
+NSArray<NSString *> *DestiniaIconReset(void) {
+    return @[
+        @".GGGGGGGGGGG..",
+        @"GYYYYYYYYYYYG.",
+        @".Y...OOO..Y...",
+        @".Y..O...O.Y...",
+        @".Y.O.....OY...",
+        @".Y.O..OO..Y...",
+        @".Y.O.O....Y...",
+        @".Y..O...O.Y...",
+        @".Y...OOO..Y...",
+        @".Y........Y...",
+        @"GYYYYYYYYYYYG.",
+        @".GGGGGGGGGGG..",
+        @"..............",
+        @"..............",
+    ];
+}
+
 #pragma mark - Caixa com moldura e botao do jogo
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as

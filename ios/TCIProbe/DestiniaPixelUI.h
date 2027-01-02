@@ -44,6 +44,8 @@ NSArray<NSString *> *DestiniaIconPortal(void);
 NSArray<NSString *> *DestiniaIconBook(void);
 // Bau compartilhado (build 69): madeira, ferragens douradas, fechadura.
 NSArray<NSString *> *DestiniaIconChest(void);
+// Pergaminho de reset (build 70): folha creme, seta circular laranja.
+NSArray<NSString *> *DestiniaIconReset(void);
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as
 // janelas de menu do jogo. Sem canto arredondado.
