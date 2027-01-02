@@ -11,6 +11,7 @@
 #import "DestiniaPotionScreen.h"
 #import "DestiniaQuestScreen.h"
 #import "DestiniaTeleportScreen.h"
+#import "DestiniaCatalogScreen.h"
 #import "DestiniaCrashLog.h"
 #include "frame_pacing.h"
 #include "diagnostic_log.h"
@@ -169,6 +170,8 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,copy) void (^questCallback)(void);
 // Build 67: abre a tela de teleporte. Mesma fileira.
 @property (nonatomic,copy) void (^teleportCallback)(void);
+// Build 68: abre catalogo de equipamentos + codex de drops. Mesma fileira.
+@property (nonatomic,copy) void (^catalogCallback)(void);
 // Fase 5: toques ativos por dedo, para multi-toque (segurar um botao
 // virtual e tocar outro ao mesmo tempo), como o controle fisico ja faz.
 @property (nonatomic,strong) NSMutableDictionary<NSValue *, NSValue *> *activeTouches;
@@ -183,6 +186,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 @property (nonatomic,strong) UIButton *potionButton;
 @property (nonatomic,strong) UIButton *questButton;
 @property (nonatomic,strong) UIButton *teleportButton;
+@property (nonatomic,strong) UIButton *catalogButton;
 @property (nonatomic,strong) UILabel *cloudLabel;
 @property (nonatomic,strong) UIButton *cloudButton;
 @property (nonatomic,copy) void (^cloudButtonCallback)(void);
@@ -256,7 +260,10 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     self.teleportButton=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.teleportButton setTitle:@"VIAGEM" forState:UIControlStateNormal];
     [self.teleportButton addTarget:self action:@selector(requestTeleport) forControlEvents:UIControlEventTouchUpInside];
-    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton]) {
+    self.catalogButton=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.catalogButton setTitle:@"CODEX" forState:UIControlStateNormal];
+    [self.catalogButton addTarget:self action:@selector(requestCatalog) forControlEvents:UIControlEventTouchUpInside];
+    for (UIButton *button in @[self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton]) {
         button.titleLabel.font=[UIFont boldSystemFontOfSize:11];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         button.backgroundColor=[[UIColor blackColor] colorWithAlphaComponent:0.8];
@@ -310,6 +317,7 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
 - (void)requestPotion { if (self.potionCallback) self.potionCallback(); }
 - (void)requestQuest { if (self.questCallback) self.questCallback(); }
 - (void)requestTeleport { if (self.teleportCallback) self.teleportCallback(); }
+- (void)requestCatalog { if (self.catalogCallback) self.catalogCallback(); }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     DestiniaCaptureSafeArea(self.view);
@@ -338,13 +346,13 @@ static UIImage *DestiniaImageFromRGB565(const uint8_t *pixels) {
     // (DADOS/PERFIL/RELATORIO/AJUSTES). Nenhum botao novo cobre o jogo: a
     // fileira ocupa a mesma faixa que os 3 botoes ja ocupavam.
     {
-        UIButton *rowButtons[8]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton};
-        const CGFloat rowWidths[8]={70,70,92,76,64,70,70,70};
+        UIButton *rowButtons[9]={self.metricsButton,self.profileButton,self.reportButton,self.settingsButton,self.saveButton,self.potionButton,self.questButton,self.teleportButton,self.catalogButton};
+        const CGFloat rowWidths[9]={64,64,86,70,58,64,64,64,64};
         const CGFloat rowGap=6;
         CGFloat totalWidth=-rowGap;
-        for (int i=0;i<8;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
+        for (int i=0;i<9;++i) if (!rowButtons[i].hidden) totalWidth+=rowWidths[i]+rowGap;
         CGFloat x=CGRectGetMidX(safe)-totalWidth/2;
-        for (int i=0;i<8;++i) {
+        for (int i=0;i<9;++i) {
             if (rowButtons[i].hidden) continue;
             rowButtons[i].frame=CGRectMake(x,buttonY,rowWidths[i],40);
             x+=rowWidths[i]+rowGap;
@@ -1075,7 +1083,7 @@ static BOOL DestiniaNativeScreensEnabled(void) {
 // Mostra/esconde a fileira DADOS/PERFIL/RELATORIO/AJUSTES e as metricas.
 - (void)toggleLocalDiagnostics {
     BOOL visible=_controller.metricsButton.hidden;
-    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton]) button.hidden=!visible;
+    for (UIButton *button in @[_controller.metricsButton,_controller.profileButton,_controller.reportButton,_controller.settingsButton,_controller.saveButton,_controller.potionButton,_controller.questButton,_controller.teleportButton,_controller.catalogButton]) button.hidden=!visible;
     _showMetrics.store(visible);
     _controller.statusLabel.hidden=!visible;
     _controller.debugHUD.hidden=!visible;
@@ -1274,6 +1282,25 @@ static BOOL DestiniaNativeScreensEnabled(void) {
             [owner presentNativeScreen:screen from:from];
         });
     });
+}
+
+// Build 68: catalogo de equipamentos + codex de drops (so leitura).
+// O codex le os assets originais de dentro do app (assets/) quando a
+// aba e aberta; nada toca save/ARM e o jogo fica pausado, igual as
+// outras telas. Assets ilegiveis mostram indisponivel, sem crash.
+- (void)openCatalogScreenFrom:(UIViewController *)from {
+    DestiniaCatalogScreen *screen=[DestiniaCatalogScreen new];
+    screen.assetsPath=[[[NSBundle mainBundle] bundlePath]
+        stringByAppendingPathComponent:@"assets"];
+    __weak AppDelegate *weakSelf=self;
+    __weak DestiniaCatalogScreen *weakScreen=screen;
+    screen.closeHandler=^{
+        AppDelegate *owner=weakSelf;
+        DestiniaCatalogScreen *sc=weakScreen;
+        if (!owner || !sc) return;
+        [owner closeNativeScreen:sc];
+    };
+    [self presentNativeScreen:screen from:from];
 }
 
 // Build 51: ordens da ponte (lista branca em DestiniaBridge). Roda na
@@ -1554,6 +1581,11 @@ static BOOL DestiniaNativeScreensEnabled(void) {
         AppDelegate *owner=weakSelf;
         if (!owner) return;
         [owner openTeleportScreenFrom:owner->_controller];
+    };
+    _controller.catalogCallback=^{
+        AppDelegate *owner=weakSelf;
+        if (!owner) return;
+        [owner openCatalogScreenFrom:owner->_controller];
     };
     _controller.metricsCallback=^{
         AppDelegate *owner=weakSelf;

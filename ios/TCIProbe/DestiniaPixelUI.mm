@@ -411,3 +411,20 @@ NSArray<NSString *> *DestiniaIconPortal(void) {
 }
 @end
 
+// Livro do catalogo/codex (build 68).
+NSArray<NSString *> *DestiniaIconBook(void) {
+    return @[@"..............",
+             @"...DDDDDDDDD..",
+             @"..DGGGGGGGGGD.",
+             @".DGWWWWWWWWGD.",
+             @".DGggggggggGD.",
+             @".DGGGGGGGGGGD.",
+             @".DGDYYYYYYDGD.",
+             @".DGDYDDDDYDGD.",
+             @".DGDYDGGDYDGD.",
+             @".DGDYDDDDYDGD.",
+             @".DGDYYYYYYDGD.",
+             @".DGGGGGRRGGGD.",
+             @"..DDDDDRRDDDD.",
+             @".......R......"];
+}

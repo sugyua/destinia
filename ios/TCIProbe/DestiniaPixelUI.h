@@ -40,6 +40,8 @@ NSArray<NSString *> *DestiniaIconPotionBlue(void);
 NSArray<NSString *> *DestiniaIconScroll(void);
 // Portal de teleporte (build 67): anel dourado, vortice roxo/azul.
 NSArray<NSString *> *DestiniaIconPortal(void);
+// Livro do catalogo/codex (build 68): capa dourada, marcador vermelho.
+NSArray<NSString *> *DestiniaIconBook(void);
 
 // Caixa escura com moldura dourada dupla e cantos marcados, como as
 // janelas de menu do jogo. Sem canto arredondado.
